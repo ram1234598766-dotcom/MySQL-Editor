@@ -5906,14 +5906,16 @@ class MainWindow(QMainWindow):
             return
         self._disconnect_pending = False
         self._connection_available = True
-        self._persist_profile(profile, config)
-        self.profile = dict(profile)
-        self.config = dict(config)
+        next_profile = dict(profile)
+        next_config = dict(config)
         environment = normalize_profile_environment(
-            self.profile.get("environment") or self.config.get("environment")
+            next_profile.get("environment") or next_config.get("environment")
         )
-        self.profile["environment"] = environment
-        self.config["environment"] = environment
+        next_profile["environment"] = environment
+        next_config["environment"] = environment
+        self._persist_profile(next_profile, next_config)
+        self.profile = next_profile
+        self.config = next_config
         self.connect_result = connect_result
         self._transaction_open = bool(connect_result.get("transaction_open", False))
         self._update_connection_status()
