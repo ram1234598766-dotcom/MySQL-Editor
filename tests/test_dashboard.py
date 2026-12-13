@@ -219,7 +219,15 @@ def test_dashboard_transaction_shortcuts_follow_live_transaction_state():
     assert not dashboard.action_buttons["rollback"].isEnabled()
     assert "No open transaction" in dashboard.workspace_values["transaction"].text()
 
-    dashboard.update_snapshot({"transaction_open": True})
+    dashboard.update_snapshot({"transaction_open": True, "connection_state": "Connected"})
     assert dashboard.action_buttons["commit"].isEnabled()
     assert dashboard.action_buttons["rollback"].isEnabled()
     assert "Commit or Rollback" in dashboard.workspace_values["transaction"].text()
+
+    dashboard.update_snapshot({
+        "transaction_open": True,
+        "connection_state": "Connected",
+        "query_running": True,
+    })
+    assert not dashboard.action_buttons["commit"].isEnabled()
+    assert not dashboard.action_buttons["rollback"].isEnabled()
