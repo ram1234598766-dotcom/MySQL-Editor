@@ -19,6 +19,8 @@ Use GitHub's private vulnerability reporting feature where available, or open a 
 - The temporary result spool can contain the query's fetched rows. Treat the local app data directory and exports as potentially sensitive.
 - CSV exports use a temporary sibling file and only replace the destination after a complete successful write; failed exports should leave any previous destination file intact.
 - Errors are redacted before display; query result contents are not emitted to telemetry because this build has no telemetry.
+- Saved connection profiles carry a local environment label: Unclassified, Development, Staging, or Production. Existing profiles are migrated to Unclassified for operator review. Production and Unclassified profiles receive an additional confirmation before statements classified medium/high by the local SQL advisory are submitted.
+- Environment labels and SQL risk confirmations are client-side workflow safeguards only. The classifier is heuristic, may miss side effects, and is not a reliable read-only detector or an authorization boundary. MySQL authentication, grants/roles, server-side policy, network controls, and organization change approvals remain authoritative.
 - High-impact SQL confirmations are advisory only. MySQL server grants and least-privilege accounts enforce database permissions.
 
 ## Recommended use
