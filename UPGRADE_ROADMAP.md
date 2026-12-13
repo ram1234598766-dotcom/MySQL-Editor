@@ -277,7 +277,7 @@ Tasks, in priority order:
 2. [x] Extend completion to qualified names, table aliases, table names after FROM/JOIN, and columns in common clauses. A follow-up now resolves aliases in the innermost nested query first, falls back to visible correlated outer aliases, and excludes sibling-subquery columns; this remains a scoped completion heuristic, not a full MySQL grammar or semantic engine.
 3. Add clear keyboard-first completion behavior: Ctrl+Space opens it; Up/Down choose; Enter/Tab accept according to the documented rule; Esc dismisses; focus remains in the editor.
 4. Support bracket/parenthesis matching, smarter indentation and safe auto-pairing only if it can be regression-tested without disrupting strings/comments or pasted blocks.
-5. [x] Add keyboard-first block editing: indent/outdent selected lines, duplicate current/selected lines, and move current/selected lines up/down. Preserve UTF-16 cursor positions, selection orientation, one-step undo, and boundary no-op behavior.
+- [x] Add keyboard-first block editing: indent/outdent selected lines, duplicate current/selected lines, and move current/selected lines up/down. Preserve UTF-16 cursor positions, selection orientation, one-step undo, and boundary no-op behavior.
 5. Replace simplistic Find/Replace prompts with a compact, keyboard-accessible find bar, match count, next/previous and case-sensitivity controls.
 6. Improve the editor status surface with line/column, current selection length, file dirty state and a clear active-connection indicator.
 7. Add configurable editor font, tab width, line numbers and current-line highlight; consider minimap only if it can be built without harming performance.
