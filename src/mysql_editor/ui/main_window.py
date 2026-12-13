@@ -5949,6 +5949,10 @@ class MainWindow(QMainWindow):
 
     def _set_connection_badge_state(self, state: str) -> None:
         self.connection_badge.setProperty("connectionState", state)
+        self.connection_badge.setProperty(
+            "connectionEnvironment",
+            normalize_profile_environment(self.profile.get("environment")),
+        )
         style = self.connection_badge.style()
         style.unpolish(self.connection_badge)
         style.polish(self.connection_badge)
