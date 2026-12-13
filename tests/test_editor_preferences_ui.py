@@ -1187,7 +1187,7 @@ def test_dashboard_explain_query_updates_live_query_duration(tmp_path, monkeypat
 
 
 
-def _production_window(tmp_path, monkeypatch):
+def _environment_window(tmp_path, monkeypatch, environment="Production"):
     settings = SettingsStub()
     monkeypatch.setattr("mysql_editor.ui.main_window.QSettings", lambda: settings)
     repository = LocalRepository(tmp_path / "production-guard.sqlite3")
@@ -1195,7 +1195,7 @@ def _production_window(tmp_path, monkeypatch):
     profile = {
         "id": "profile-production",
         "name": "Primary production",
-        "environment": "Production",
+        "environment": environment,
         "host": "mysql.prod.example",
         "port": 3307,
         "username": "operator",
@@ -1206,7 +1206,7 @@ def _production_window(tmp_path, monkeypatch):
         "username": "operator",
         "default_schema": "billing",
         "tls_mode": "Verify server identity",
-        "environment": "Production",
+        "environment": environment,
     }
     window = MainWindow(
         worker, repository, object(), profile, config,
@@ -1216,7 +1216,7 @@ def _production_window(tmp_path, monkeypatch):
 
 
 def test_production_profile_requires_confirmation_for_bounded_writes(tmp_path, monkeypatch):
-    window, worker, repository = _production_window(tmp_path, monkeypatch)
+    window, worker, repository = _environment_window(tmp_path, monkeypatch)
     warnings = []
 
     def confirm(_parent, title, message, *_args, **_kwargs):
@@ -1225,7 +1225,7 @@ def test_production_profile_requires_confirmation_for_bounded_writes(tmp_path, m
 
     monkeypatch.setattr("mysql_editor.ui.main_window.QMessageBox.warning", confirm)
     try:
-        sql = "UPDATE invoices SET status = 'reviewed' WHERE id = 42;"
+        sql = "SELECT 1;" + chr(10) + "UPDATE invoices SET status = 'reviewed' WHERE id = 42;"
         window._current_editor().setPlainText(sql)
 
         window._execute_sql(sql)
@@ -1237,7 +1237,7 @@ def test_production_profile_requires_confirmation_for_bounded_writes(tmp_path, m
         assert "PRODUCTION" in message
         assert "mysql.prod.example:3307" in message
         assert "billing" in message
-        assert "Statement 1 · MEDIUM" in message
+        assert "Statement 2 · MEDIUM" in message
         assert len(worker.submissions) == 1
         assert worker.submissions[0][0] == "query"
         assert worker.submissions[0][1]["sql"] == sql
@@ -1254,7 +1254,7 @@ def test_production_profile_requires_confirmation_for_bounded_writes(tmp_path, m
 
 
 def test_production_profile_cancellation_prevents_mutating_sql_submission(tmp_path, monkeypatch):
-    window, worker, repository = _production_window(tmp_path, monkeypatch)
+    window, worker, repository = _environment_window(tmp_path, monkeypatch)
     monkeypatch.setattr(
         "mysql_editor.ui.main_window.QMessageBox.warning",
         lambda *_args, **_kwargs: QMessageBox.StandardButton.Cancel,
@@ -1280,7 +1280,7 @@ def test_production_profile_cancellation_prevents_mutating_sql_submission(tmp_pa
 
 
 def test_production_profile_read_only_sql_does_not_trigger_write_confirmation(tmp_path, monkeypatch):
-    window, worker, repository = _production_window(tmp_path, monkeypatch)
+    window, worker, repository = _environment_window(tmp_path, monkeypatch)
     warnings = []
     monkeypatch.setattr(
         "mysql_editor.ui.main_window.QMessageBox.warning",
@@ -1295,6 +1295,42 @@ def test_production_profile_read_only_sql_does_not_trigger_write_confirmation(tm
         assert warnings == []
         assert len(worker.submissions) == 1
         assert worker.submissions[0][0] == "query"
+        assert worker.submissions[0][1]["sql"] == sql
+    finally:
+        window._query_running = False
+        window._jobs.clear()
+        for index in range(window.editors.count()):
+            editor = window.editors.widget(index)
+            if editor is not None:
+                editor.document().setModified(False)
+        window.close()
+        repository.close()
+        _APP.processEvents()
+
+
+
+def test_unclassified_profile_also_requires_mutation_confirmation(tmp_path, monkeypatch):
+    window, worker, repository = _environment_window(
+        tmp_path, monkeypatch, environment="Unclassified"
+    )
+    warnings = []
+
+    def confirm(_parent, title, message, *_args, **_kwargs):
+        warnings.append((title, message))
+        return QMessageBox.StandardButton.Yes
+
+    monkeypatch.setattr("mysql_editor.ui.main_window.QMessageBox.warning", confirm)
+    try:
+        sql = "INSERT INTO audit_events (event_type) VALUES ('manual');"
+        window._current_editor().setPlainText(sql)
+
+        window._execute_sql(sql)
+
+        assert len(warnings) == 1
+        assert "Unclassified" in warnings[0][0]
+        assert "UNCLASSIFIED" in warnings[0][1]
+        assert "Statement 1 · MEDIUM" in warnings[0][1]
+        assert len(worker.submissions) == 1
         assert worker.submissions[0][1]["sql"] == sql
     finally:
         window._query_running = False
