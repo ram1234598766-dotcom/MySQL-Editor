@@ -1,6 +1,7 @@
 import json
 from mysql_editor.database import (
-    DatabaseWorker, RESULT_PAGE_ROWS, is_connection_lost, is_query_interrupted, safe_db_error,
+    DatabaseWorker, RESULT_PAGE_ROWS, is_connection_lost, is_query_interrupted,
+    parse_dashboard_status_rows, safe_db_error,
 )
 
 
@@ -2637,3 +2638,74 @@ def test_prepare_result_sort_processes_large_results_in_batches_and_reports_prog
     finally:
         spool.close()
 
+
+
+
+def test_parse_dashboard_status_rows_extracts_only_allowlisted_numeric_counters():
+    rows = [
+        ("Uptime", "86400"),
+        ("Threads_connected", "12"),
+        ("Threads_running", "3"),
+        ("Max_used_connections", "24"),
+        ("Questions", "18000"),
+        ("Slow_queries", "5"),
+        ("Connections", "93"),
+        ("Bytes_received", "4096"),
+        ("Bytes_sent", "8192"),
+        ("Aborted_connects", "1"),
+        ("Ssl_cipher", "TLS_AES_256_GCM_SHA384"),
+        ("Uptime_since_flush_status", "invalid"),
+        ("Threads_connected", "-1"),
+        ("Questions", None),
+        ("Malformed row",),
+    ]
+
+    metrics = parse_dashboard_status_rows(rows)
+
+    assert metrics == {
+        "uptime_seconds": 86400,
+        "threads_connected": 12,
+        "threads_running": 3,
+        "max_used_connections": 24,
+        "questions": 18000,
+        "slow_queries": 5,
+        "connections": 93,
+        "bytes_received": 4096,
+        "bytes_sent": 8192,
+        "aborted_connects": 1,
+    }
+
+
+def test_dashboard_metrics_worker_reads_mysql_status_on_worker_connection():
+    class Cursor:
+        def __init__(self):
+            self.executed = []
+            self.closed = False
+
+        def execute(self, statement):
+            self.executed.append(statement)
+
+        def fetchall(self):
+            return [("Uptime", "42"), ("Threads_running", "2"), ("Password_echo", "secret")]
+
+        def close(self):
+            self.closed = True
+
+    class Connection:
+        def __init__(self):
+            self.created_cursor = Cursor()
+
+        def cursor(self):
+            return self.created_cursor
+
+    worker = DatabaseWorker()
+    connection = Connection()
+    worker._connection = connection
+
+    result = worker._dispatch("dashboard_metrics", {})
+
+    assert result["ok"] is True
+    assert result["metrics"] == {"uptime_seconds": 42, "threads_running": 2}
+    assert result["observed_at"]
+    assert connection.created_cursor.executed == ["SHOW GLOBAL STATUS"]
+    assert connection.created_cursor.closed is True
