@@ -10,6 +10,18 @@ from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
 from platformdirs import user_data_dir
 
+
+PROFILE_ENVIRONMENTS = ("Unclassified", "Development", "Staging", "Production")
+
+
+def normalize_profile_environment(value: object, *, default: str = "Unclassified") -> str:
+    """Normalize local connection-environment labels without trusting arbitrary values."""
+    candidate = str(value or "").strip().casefold()
+    for environment in PROFILE_ENVIRONMENTS:
+        if candidate == environment.casefold():
+            return environment
+    return default if default in PROFILE_ENVIRONMENTS else "Unclassified"
+
 def app_data_dir() -> Path:
     path = Path(user_data_dir("MySQL Editor", "MySQL Editor"))
     path.mkdir(parents=True, exist_ok=True)
@@ -27,6 +39,7 @@ class ConnectionProfile:
     ca_file: str = ""
     read_timeout: int = 60
     write_timeout: int = 30
+    environment: str = "Development"
 
 
 def profile_to_dict(profile: ConnectionProfile) -> dict[str, Any]:
@@ -37,6 +50,7 @@ def profile_to_dict(profile: ConnectionProfile) -> dict[str, Any]:
         "default_schema": profile.default_schema, "tls_mode": profile.tls_mode,
         "ca_file": profile.ca_file, "read_timeout": profile.read_timeout,
         "write_timeout": profile.write_timeout,
+        "environment": normalize_profile_environment(profile.environment),
     }
 
 
@@ -50,6 +64,7 @@ def connection_config_from_profile(
         "password": password, "default_schema": profile.default_schema,
         "tls_mode": profile.tls_mode, "ca_file": profile.ca_file,
         "read_timeout": profile.read_timeout, "write_timeout": profile.write_timeout,
+        "environment": normalize_profile_environment(profile.environment),
         "save_profile": True,
     }
 
@@ -67,13 +82,14 @@ class LocalRepository:
 
     def _migrate(self) -> None:
         version = self._db.execute("PRAGMA user_version").fetchone()[0]
-        if version > 1:
+        if version > 2:
             raise RuntimeError("The settings database was created by a newer MySQL Editor version.")
         if version < 1:
             with self._db:
                 self._db.executescript("""
                     CREATE TABLE IF NOT EXISTS profiles (
-                        id TEXT PRIMARY KEY, name TEXT NOT NULL, host TEXT NOT NULL,
+                        id TEXT PRIMARY KEY, name TEXT NOT NULL,
+                        environment TEXT NOT NULL DEFAULT 'Unclassified', host TEXT NOT NULL,
                         port INTEGER NOT NULL, username TEXT NOT NULL,
                         default_schema TEXT NOT NULL DEFAULT '',
                         tls_mode TEXT NOT NULL DEFAULT 'Automatic TLS',
@@ -88,11 +104,20 @@ class LocalRepository:
                         status TEXT NOT NULL, created_at TEXT NOT NULL
                     );
                     CREATE INDEX IF NOT EXISTS history_created_idx ON query_history(created_at DESC);
-                    PRAGMA user_version=1;
+                    PRAGMA user_version=2;
                 """)
                 self._db.execute(
                     "INSERT OR IGNORE INTO settings(key,value) VALUES('query_history_enabled','false')"
                 )
+        elif version < 2:
+            # Existing saved profiles are intentionally unclassified. Do not assume an
+            # old profile is Development and silently skip the new production guard.
+            with self._db:
+                self._db.execute(
+                    "ALTER TABLE profiles ADD COLUMN environment TEXT NOT NULL "
+                    "DEFAULT 'Unclassified'"
+                )
+                self._db.execute("PRAGMA user_version=2")
 
     def close(self) -> None:
         self._db.close()
@@ -124,17 +149,19 @@ class LocalRepository:
         with self._db:
             self._db.execute("""
                 INSERT INTO profiles
-                  (id,name,host,port,username,default_schema,tls_mode,ca_file,read_timeout,write_timeout,created_at,updated_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+                  (id,name,environment,host,port,username,default_schema,tls_mode,ca_file,read_timeout,write_timeout,created_at,updated_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(id) DO UPDATE SET
-                  name=excluded.name, host=excluded.host, port=excluded.port,
+                  name=excluded.name, environment=excluded.environment,
+                  host=excluded.host, port=excluded.port,
                   username=excluded.username, default_schema=excluded.default_schema,
                   tls_mode=excluded.tls_mode, ca_file=excluded.ca_file,
                   read_timeout=excluded.read_timeout, write_timeout=excluded.write_timeout,
                   updated_at=excluded.updated_at
-            """, (profile.id, profile.name, profile.host, profile.port, profile.username,
-                  profile.default_schema, profile.tls_mode, profile.ca_file, profile.read_timeout,
-                  profile.write_timeout, now, now))
+            """, (profile.id, profile.name,
+                  normalize_profile_environment(profile.environment), profile.host, profile.port,
+                  profile.username, profile.default_schema, profile.tls_mode, profile.ca_file,
+                  profile.read_timeout, profile.write_timeout, now, now))
 
     def profiles(self) -> list[ConnectionProfile]:
         rows = self._db.execute("SELECT * FROM profiles ORDER BY name COLLATE NOCASE").fetchall()
@@ -142,7 +169,8 @@ class LocalRepository:
             id=row["id"], name=row["name"], host=row["host"], port=row["port"],
             username=row["username"], default_schema=row["default_schema"],
             tls_mode=row["tls_mode"], ca_file=row["ca_file"],
-            read_timeout=row["read_timeout"], write_timeout=row["write_timeout"]
+            read_timeout=row["read_timeout"], write_timeout=row["write_timeout"],
+            environment=normalize_profile_environment(row["environment"]),
         ) for row in rows]
 
     def delete_profile(self, profile_id: str) -> None:
