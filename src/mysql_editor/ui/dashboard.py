@@ -25,13 +25,21 @@ from PySide6.QtWidgets import (
 
 CARD_LABELS = {
     "overview": "Session overview",
+    "server_metrics": "Live MySQL metrics",
     "quick_actions": "Quick actions",
     "connection": "Connection details",
+    "workspace_context": "Workspace context",
     "open_tabs": "Open SQL tabs",
+    "recent_history": "Recent query history",
+    "saved_queries": "Saved queries",
     "starter_queries": "SQL starter templates",
 }
 DEFAULT_DASHBOARD_PREFERENCES = {
-    "order": ["overview", "quick_actions", "connection", "open_tabs", "starter_queries"],
+    "order": [
+        "overview", "server_metrics", "quick_actions", "connection",
+        "workspace_context", "open_tabs", "recent_history", "saved_queries",
+        "starter_queries",
+    ],
     "visible": list(CARD_LABELS),
     "layout": "two-column",
     "density": "comfortable",
@@ -101,6 +109,9 @@ class DashboardWidget(QWidget):
     action_requested = Signal(str)
     template_requested = Signal(str)
     tab_requested = Signal(int)
+    query_requested = Signal(str)
+    saved_query_requested = Signal(str)
+    refresh_metrics_requested = Signal()
     customize_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None):
@@ -110,6 +121,8 @@ class DashboardWidget(QWidget):
         self._preferences = normalize_dashboard_preferences()
         self.metric_values: dict[str, QLabel] = {}
         self.connection_values: dict[str, QLabel] = {}
+        self.server_values: dict[str, QLabel] = {}
+        self.workspace_values: dict[str, QLabel] = {}
         self.action_buttons: dict[str, QPushButton] = {}
         self.template_buttons: dict[str, QPushButton] = {}
         self._card_widgets: dict[str, QFrame] = {}
@@ -198,10 +211,123 @@ class DashboardWidget(QWidget):
 
     def _build_cards(self) -> None:
         self._build_overview_card()
+        self._build_server_metrics_card()
         self._build_quick_actions_card()
         self._build_connection_card()
+        self._build_workspace_context_card()
         self._build_open_tabs_card()
+        self._build_recent_history_card()
+        self._build_saved_queries_card()
         self._build_starter_queries_card()
+
+    def _build_server_metrics_card(self) -> None:
+        _frame, layout = self._make_card(
+            "server_metrics", "Live MySQL metrics",
+            "Global counters sampled from the active MySQL session in the background.",
+        )
+        grid = QGridLayout()
+        grid.setContentsMargins(0, 2, 0, 0)
+        grid.setHorizontalSpacing(12)
+        grid.setVerticalSpacing(10)
+        fields = (
+            ("uptime_seconds", "SERVER UPTIME"),
+            ("threads_connected", "CONNECTED THREADS"),
+            ("threads_running", "RUNNING THREADS"),
+            ("max_used_connections", "PEAK CONNECTIONS"),
+            ("slow_queries", "SLOW QUERIES"),
+            ("questions", "QUESTIONS"),
+        )
+        for index, (key, caption) in enumerate(fields):
+            metric = QFrame()
+            metric.setObjectName("dashboardMetricCard")
+            cell = QVBoxLayout(metric)
+            cell.setContentsMargins(12, 9, 12, 10)
+            cell.setSpacing(4)
+            title = QLabel(caption)
+            title.setObjectName("dashboardMetricCaption")
+            value = QLabel("Waiting for server sample")
+            value.setObjectName("dashboardMetricValue")
+            value.setTextFormat(Qt.TextFormat.PlainText)
+            value.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            cell.addWidget(title)
+            cell.addWidget(value)
+            self.server_values[key] = value
+            grid.addWidget(metric, index // 3, index % 3)
+        for column in range(3):
+            grid.setColumnStretch(column, 1)
+        layout.addLayout(grid)
+        footer = QHBoxLayout()
+        self.metrics_status = QLabel("Waiting for first background sample.")
+        self.metrics_status.setObjectName("dashboardCardDescription")
+        self.metrics_status.setAccessibleName("Live MySQL metrics freshness")
+        footer.addWidget(self.metrics_status, 1)
+        self.refresh_metrics_button = QPushButton("Refresh now")
+        self.refresh_metrics_button.setObjectName("dashboardSecondaryAction")
+        self.refresh_metrics_button.setAccessibleName("Refresh live MySQL metrics now")
+        self.refresh_metrics_button.clicked.connect(self.refresh_metrics_requested.emit)
+        footer.addWidget(self.refresh_metrics_button)
+        layout.addLayout(footer)
+
+    def _build_workspace_context_card(self) -> None:
+        _frame, layout = self._make_card(
+            "workspace_context", "Workspace context",
+            "The dashboard stays linked to the active editor, schema, result grid and local tools.",
+        )
+        fields = (
+            ("active_tab", "Active SQL tab"),
+            ("editor_state", "Editor state"),
+            ("schema_objects", "Loaded schema objects"),
+            ("result_sets", "Current result sets"),
+            ("history_items", "Saved history entries"),
+            ("saved_items", "Saved SQL snippets"),
+        )
+        for key, caption in fields:
+            row = QHBoxLayout()
+            title = QLabel(caption)
+            title.setObjectName("dashboardDetailLabel")
+            value = QLabel("—")
+            value.setObjectName("dashboardDetailValue")
+            value.setTextFormat(Qt.TextFormat.PlainText)
+            value.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            row.addWidget(title)
+            row.addStretch(1)
+            row.addWidget(value)
+            layout.addLayout(row)
+            self.workspace_values[key] = value
+
+    def _build_recent_history_card(self) -> None:
+        _frame, layout = self._make_card(
+            "recent_history", "Recent query history",
+            "Double-click an entry to reopen its redacted SQL in a new editor tab. History remains opt-in.",
+        )
+        self.recent_history_list = QListWidget()
+        self.recent_history_list.setObjectName("dashboardOpenTabs")
+        self.recent_history_list.setAccessibleName("Recent local query history")
+        self.recent_history_list.setMaximumHeight(190)
+        self.recent_history_list.itemActivated.connect(self._activate_history_item)
+        layout.addWidget(self.recent_history_list)
+
+    def _build_saved_queries_card(self) -> None:
+        _frame, layout = self._make_card(
+            "saved_queries", "Saved queries",
+            "Double-click a saved SQL snippet to open it in the editor.",
+        )
+        self.saved_queries_list = QListWidget()
+        self.saved_queries_list.setObjectName("dashboardOpenTabs")
+        self.saved_queries_list.setAccessibleName("Saved SQL snippets")
+        self.saved_queries_list.setMaximumHeight(190)
+        self.saved_queries_list.itemActivated.connect(self._activate_saved_item)
+        layout.addWidget(self.saved_queries_list)
+
+    def _activate_history_item(self, item: QListWidgetItem) -> None:
+        sql = item.data(Qt.ItemDataRole.UserRole)
+        if isinstance(sql, str) and sql.strip():
+            self.query_requested.emit(sql)
+
+    def _activate_saved_item(self, item: QListWidgetItem) -> None:
+        path = item.data(Qt.ItemDataRole.UserRole)
+        if isinstance(path, str) and path:
+            self.saved_query_requested.emit(path)
 
     def _build_overview_card(self) -> None:
         _frame, layout = self._make_card(
@@ -258,8 +384,11 @@ class DashboardWidget(QWidget):
         grid.setVerticalSpacing(8)
         actions = (
             ("new_query", "＋  New SQL tab", True),
+            ("run_current", "▶  Run current SQL", False),
+            ("format_current", "Format current SQL", False),
             ("connect", "Switch connection", False),
             ("schema", "Browse schema", False),
+            ("history", "Query history", False),
             ("saved", "Saved queries", False),
         )
         for position, (key, label, primary) in enumerate(actions):
@@ -390,6 +519,56 @@ class DashboardWidget(QWidget):
             "density": self._preferences["density"],
         }
 
+    def update_server_metrics(
+        self,
+        metrics: object = None,
+        *,
+        observed_at: str = "",
+        error: str = "",
+        connected: bool = True,
+    ) -> None:
+        """Update actual MySQL global status counters and their freshness state."""
+        values = metrics if isinstance(metrics, dict) else {}
+        if error:
+            self.metrics_status.setText(f"Server metrics unavailable · {error}")
+            self.metrics_status.setToolTip(error)
+            return
+        if not connected:
+            for label in self.server_values.values():
+                label.setText("Not connected")
+            self.metrics_status.setText("Not connected · server metrics pause until reconnect.")
+            self.metrics_status.setToolTip(self.metrics_status.text())
+            return
+
+        labels = {
+            "uptime_seconds": lambda value: f"{value // 86400}d {value % 86400 // 3600}h",
+            "threads_connected": lambda value: f"{value:,}",
+            "threads_running": lambda value: f"{value:,}",
+            "max_used_connections": lambda value: f"{value:,}",
+            "slow_queries": lambda value: f"{value:,}",
+            "questions": lambda value: f"{value:,}",
+        }
+        for key, label in self.server_values.items():
+            raw = values.get(key)
+            if isinstance(raw, bool) or not isinstance(raw, int) or raw < 0:
+                label.setText("Unavailable")
+            else:
+                label.setText(labels[key](raw))
+        if observed_at:
+            try:
+                from datetime import datetime
+
+                stamp = datetime.fromisoformat(observed_at.replace("Z", "+00:00"))
+                display_time = stamp.astimezone().strftime("%H:%M:%S")
+                self.metrics_status.setText(f"Live server sample · updated {display_time}")
+                self.metrics_status.setToolTip(
+                    f"Observed at {stamp.astimezone().isoformat(timespec='seconds')}"
+                )
+            except (TypeError, ValueError, OverflowError):
+                self.metrics_status.setText("Live server sample received.")
+        elif values:
+            self.metrics_status.setText("Live server sample received.")
+
     def update_snapshot(self, snapshot: dict) -> None:
         """Refresh visible dashboard values from the local MainWindow session state."""
         state = str(snapshot.get("connection_state", "Disconnected"))
@@ -418,6 +597,19 @@ class DashboardWidget(QWidget):
         )
         self.connection_values["last_query"].setText(query_status)
 
+        selected_tab = str(snapshot.get("active_tab", "—") or "—")
+        active_editor_state = str(snapshot.get("editor_state", "No editor") or "No editor")
+        workspace_fields = {
+            "active_tab": selected_tab,
+            "editor_state": active_editor_state,
+            "schema_objects": str(snapshot.get("schema_objects", "—") or "—"),
+            "result_sets": str(snapshot.get("result_sets", 0) or 0),
+            "history_items": str(snapshot.get("history_count", 0) or 0),
+            "saved_items": str(snapshot.get("saved_count", 0) or 0),
+        }
+        for key, value in workspace_fields.items():
+            self.workspace_values[key].setText(value)
+
         self.open_tabs_list.clear()
         if not tabs:
             item = QListWidgetItem("No SQL tabs are open.")
@@ -434,6 +626,48 @@ class DashboardWidget(QWidget):
             item.setData(Qt.ItemDataRole.UserRole, index)
             item.setToolTip("Open this SQL query tab.")
             self.open_tabs_list.addItem(item)
+
+        self.recent_history_list.clear()
+        if not snapshot.get("history_enabled"):
+            item = QListWidgetItem("Query history is off (opt-in).")
+            item.setFlags(Qt.ItemFlag.NoItemFlags)
+            self.recent_history_list.addItem(item)
+        else:
+            history = snapshot.get("recent_history", [])
+            if not isinstance(history, list) or not history:
+                item = QListWidgetItem("No saved query history yet.")
+                item.setFlags(Qt.ItemFlag.NoItemFlags)
+                self.recent_history_list.addItem(item)
+            else:
+                for entry in history[:8]:
+                    if not isinstance(entry, dict):
+                        continue
+                    sql = str(entry.get("sql_text", "") or "")
+                    preview = " ".join(sql.split())
+                    if len(preview) > 96:
+                        preview = preview[:93] + "…"
+                    item = QListWidgetItem(
+                        f"{entry.get('created_at', '')} · {entry.get('status', '')} · {preview}"
+                    )
+                    item.setData(Qt.ItemDataRole.UserRole, sql)
+                    item.setToolTip(sql)
+                    self.recent_history_list.addItem(item)
+
+        self.saved_queries_list.clear()
+        saved_queries = snapshot.get("saved_queries", [])
+        if not isinstance(saved_queries, list) or not saved_queries:
+            item = QListWidgetItem("Save a query snippet to see it here.")
+            item.setFlags(Qt.ItemFlag.NoItemFlags)
+            self.saved_queries_list.addItem(item)
+        else:
+            for entry in saved_queries[:12]:
+                if not isinstance(entry, dict):
+                    continue
+                path = str(entry.get("path", "") or "")
+                item = QListWidgetItem(str(entry.get("name", "Saved query")))
+                item.setData(Qt.ItemDataRole.UserRole, path)
+                item.setToolTip(path)
+                self.saved_queries_list.addItem(item)
 
     def _activate_tab_item(self, item: QListWidgetItem) -> None:
         index = item.data(Qt.ItemDataRole.UserRole)
