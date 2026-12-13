@@ -18,6 +18,7 @@ from mysql_editor.ui.tutorial import ProductTourDialog
 class ConnectionDialog(QDialog):
     connected = Signal(dict, dict, dict)
     TLS_OPTIONS = ["Automatic TLS", "Verify server identity", "Disabled"]
+    ENVIRONMENT_OPTIONS = ["Unclassified", "Development", "Staging", "Production"]
 
     def __init__(
         self, worker, repository: LocalRepository, credentials: CredentialStore, parent=None,
@@ -96,6 +97,17 @@ class ConnectionDialog(QDialog):
         form.setVerticalSpacing(9)
         self.profile_name = QLineEdit("Local MySQL")
         self.profile_name.setAccessibleName("Connection profile name")
+        self.environment = QComboBox()
+        self.environment.addItems(self.ENVIRONMENT_OPTIONS)
+        self.environment.setCurrentText("Development")
+        self.environment.setAccessibleName("Connection environment")
+        self.environment.setAccessibleDescription(
+            "Classifies this saved profile as Unclassified, Development, Staging, or Production. "
+            "Production profiles require explicit confirmation before potentially mutating SQL."
+        )
+        self.environment.setToolTip(
+            "Local safety label. It is not a MySQL permission or server-side access control."
+        )
         self.host = QLineEdit("127.0.0.1")
         self.host.setAccessibleName("MySQL server hostname or IP address")
         self.port = QSpinBox()
@@ -147,6 +159,7 @@ class ConnectionDialog(QDialog):
         self.write_timeout.setValue(30)
         self.write_timeout.setAccessibleName("MySQL write timeout in seconds")
         form.addRow("Profile name", self.profile_name)
+        form.addRow("Environment", self.environment)
         form.addRow("Host / IP address", self.host)
         form.addRow("Port", self.port)
         form.addRow("Username", self.username)
@@ -240,6 +253,7 @@ class ConnectionDialog(QDialog):
             self.duplicate_profile_button,
             self.delete_profile_button,
             self.profile_name,
+            self.environment,
             self.host,
             self.port,
             self.username,
@@ -294,7 +308,8 @@ class ConnectionDialog(QDialog):
         profiles = self.repository.profiles()
         for item in profiles:
             self.profile.addItem(
-                f"{item.name} — {item.username}@{item.host}:{item.port}", item.id
+                f"[{item.environment.upper()}] {item.name} — {item.username}@{item.host}:{item.port}",
+                item.id,
             )
         index = self.profile.findData(selected_profile_id) if selected_profile_id else 0
         if index < 0:
@@ -307,6 +322,7 @@ class ConnectionDialog(QDialog):
     def _reset_profile_fields(self):
         self._profile_id = None
         self.profile_name.setText("Local MySQL")
+        self.environment.setCurrentText("Development")
         self.host.setText("127.0.0.1")
         self.port.setValue(3306)
         self.username.setText("root")
@@ -397,6 +413,7 @@ class ConnectionDialog(QDialog):
         profile = ConnectionProfile(
             id=profile_id,
             name=config["profile_name"],
+            environment=config["environment"],
             host=config["host"],
             port=config["port"],
             username=config["username"],
@@ -480,6 +497,9 @@ class ConnectionDialog(QDialog):
         self._profile_id = saved.id
         self._update_profile_action_buttons()
         self.profile_name.setText(saved.name)
+        self.environment.setCurrentText(
+            saved.environment if saved.environment in self.ENVIRONMENT_OPTIONS else "Unclassified"
+        )
         self.host.setText(saved.host)
         self.port.setValue(saved.port)
         self.username.setText(saved.username)
@@ -496,6 +516,7 @@ class ConnectionDialog(QDialog):
     def _config(self) -> dict:
         return {
             "profile_name": self.profile_name.text().strip() or "MySQL connection",
+            "environment": self.environment.currentText(),
             "host": self.host.text().strip() or "127.0.0.1",
             "port": self.port.value(), "username": self.username.text().strip(),
             "password": self.password.text(), "default_schema": self.schema.text().strip(),
@@ -580,7 +601,8 @@ class ConnectionDialog(QDialog):
             return
         profile_id = config.get("profile_id") or new_profile_id()
         profile = {
-            "id": profile_id, "name": config["profile_name"], "host": config["host"],
+            "id": profile_id, "name": config["profile_name"],
+            "environment": config["environment"], "host": config["host"],
             "port": config["port"], "username": config["username"],
             "default_schema": config["default_schema"], "tls_mode": config["tls_mode"],
             "ca_file": config["ca_file"], "read_timeout": config["read_timeout"],
