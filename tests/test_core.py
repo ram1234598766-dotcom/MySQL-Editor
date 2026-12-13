@@ -474,7 +474,7 @@ def test_risk_advisory_flags_account_management_and_dynamic_sql():
     high_impact = (
         "ALTER USER 'app'@'%' IDENTIFIED BY 'new-secret'",
         "DROP USER IF EXISTS 'retired'@'localhost'",
-        "ALTER ROLE analyst WITH SYSTEM_USER",
+        "ALTER USER 'app'@'%' ACCOUNT LOCK",
         "DROP ROLE IF EXISTS obsolete_role",
         "SET PASSWORD FOR 'app'@'%' = 'new-secret'",
         "SET ROLE ALL",
@@ -483,8 +483,8 @@ def test_risk_advisory_flags_account_management_and_dynamic_sql():
         "PREPARE dangerous_stmt FROM @sql_text",
         "EXECUTE dangerous_stmt USING @value",
         "RESTART",
-        "IMPORT TABLESPACE",
-        "EXPORT TABLESPACE",
+        "ALTER TABLE invoices IMPORT TABLESPACE",
+        "FLUSH TABLES invoices FOR EXPORT",
     )
 
     for statement in high_impact:

@@ -317,7 +317,7 @@ _TOP_LEVEL_COMMANDS = frozenset({
     "TRUNCATE", "GRANT", "REVOKE", "SET", "CALL", "LOAD", "RENAME", "ANALYZE",
     "OPTIMIZE", "REPAIR", "FLUSH", "RESET", "SHUTDOWN", "INSTALL", "UNINSTALL",
     "PURGE", "KILL", "LOCK", "UNLOCK", "CHANGE", "START", "STOP", "CLONE",
-    "PREPARE", "EXECUTE", "RESTART", "IMPORT", "EXPORT",
+    "PREPARE", "EXECUTE", "RESTART",
 })
 
 
@@ -420,7 +420,7 @@ def _classify_statement_core_heuristic(sql: str) -> tuple[str, str]:
     if command in {
         "DROP", "TRUNCATE", "ALTER", "GRANT", "REVOKE", "RENAME", "FLUSH",
         "RESET", "SHUTDOWN", "INSTALL", "UNINSTALL", "PURGE", "KILL", "LOCK",
-        "UNLOCK", "CHANGE", "CLONE", "RESTART", "IMPORT", "EXPORT",
+        "UNLOCK", "CHANGE", "CLONE", "RESTART",
     }:
         return "high", f"{command} can change database, security, session, or server state."
     if command in {"PREPARE", "EXECUTE"}:
