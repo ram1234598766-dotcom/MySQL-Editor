@@ -314,7 +314,9 @@ def _mask_sql_literals_and_comments(source: str) -> str:
 
 _TOP_LEVEL_COMMANDS = frozenset({
     "SELECT", "INSERT", "UPDATE", "DELETE", "REPLACE", "CREATE", "ALTER", "DROP",
-    "TRUNCATE", "GRANT", "REVOKE", "SET", "CALL", "LOAD", "RENAME",
+    "TRUNCATE", "GRANT", "REVOKE", "SET", "CALL", "LOAD", "RENAME", "ANALYZE",
+    "OPTIMIZE", "REPAIR", "FLUSH", "RESET", "SHUTDOWN", "INSTALL", "UNINSTALL",
+    "PURGE", "KILL", "LOCK", "UNLOCK", "CHANGE", "START", "STOP",
 })
 
 
@@ -414,20 +416,37 @@ def _classify_statement_core_heuristic(sql: str) -> tuple[str, str]:
     masked = _mask_sql_literals_and_comments(sql)
     command, command_start = _main_statement_command(masked)
     body = masked[command_start:].lstrip().upper()
-    if command in {"DROP", "TRUNCATE", "ALTER", "GRANT", "REVOKE"}:
-        return "high", f"{command} can change schema, permissions, or server-wide settings."
+    if command in {
+        "DROP", "TRUNCATE", "ALTER", "GRANT", "REVOKE", "RENAME", "FLUSH",
+        "RESET", "SHUTDOWN", "INSTALL", "UNINSTALL", "PURGE", "KILL", "LOCK",
+        "UNLOCK", "CHANGE",
+    }:
+        return "high", f"{command} can change database, security, session, or server state."
+    if command in {"ANALYZE", "OPTIMIZE", "REPAIR"} and re.match(
+        rf"{command}\\s+TABLE\\b", body
+    ):
+        return "high", (
+            f"{command} TABLE can perform disruptive maintenance, update metadata, "
+            "or hold significant table locks."
+        )
+    if command in {"START", "STOP"} and re.match(
+        rf"{command}\\s+(?:REPLICA|SLAVE)\\b", body
+    ):
+        return "high", f"{command} REPLICA/SLAVE changes replication state."
     if command == "CREATE" and re.match(
         r"CREATE\s+(?:OR\s+REPLACE\s+)?(?:USER|ROLE)\b", body
     ):
         return "high", "CREATE USER or CREATE ROLE changes database access."
-    if command == "SET" and re.match(r"SET\s+GLOBAL\b", body):
-        return "high", "SET GLOBAL changes server-wide settings."
+    if command == "SET" and re.match(
+        r"SET\\s+(?:GLOBAL\\b|PERSIST(?:_ONLY)?\\b|@@(?:GLOBAL)\\b)", body
+    ):
+        return "high", "SET GLOBAL/PERSIST changes server-wide configuration."
     if command in {"UPDATE", "DELETE"} and not _has_top_level_keyword(
         masked, "WHERE", command_start
     ):
         return "high", f"{command} has no top-level WHERE clause and may affect every row."
     if command in {
-        "INSERT", "UPDATE", "DELETE", "REPLACE", "LOAD", "CALL", "CREATE", "RENAME",
+        "INSERT", "UPDATE", "DELETE", "REPLACE", "LOAD", "CALL", "CREATE",
     }:
         return "medium", f"{command} may change data or database objects."
     return "low", "No high-impact pattern was detected by the local advisory check."
