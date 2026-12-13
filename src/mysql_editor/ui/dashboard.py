@@ -236,6 +236,10 @@ class DashboardWidget(QWidget):
             ("max_used_connections", "PEAK CONNECTIONS"),
             ("slow_queries", "SLOW QUERIES"),
             ("questions", "QUESTIONS"),
+            ("connections", "TOTAL CONNECTIONS"),
+            ("bytes_received", "BYTES RECEIVED"),
+            ("bytes_sent", "BYTES SENT"),
+            ("aborted_connects", "ABORTED CONNECTS"),
         )
         for index, (key, caption) in enumerate(fields):
             metric = QFrame()
@@ -525,6 +529,7 @@ class DashboardWidget(QWidget):
             label.setText("Waiting for server sample")
         self.metrics_status.setText("Waiting for live MySQL status counters…")
         self.metrics_status.setToolTip(self.metrics_status.text())
+        self.refresh_metrics_button.setEnabled(True)
 
     def update_server_metrics(
         self,
@@ -537,15 +542,18 @@ class DashboardWidget(QWidget):
         """Update actual MySQL global status counters and their freshness state."""
         values = metrics if isinstance(metrics, dict) else {}
         if error:
+            self.refresh_metrics_button.setEnabled(True)
             self.metrics_status.setText(f"Server metrics unavailable · {error}")
             self.metrics_status.setToolTip(error)
             return
         if not connected:
+            self.refresh_metrics_button.setEnabled(False)
             for label in self.server_values.values():
                 label.setText("Not connected")
             self.metrics_status.setText("Not connected · server metrics pause until reconnect.")
             self.metrics_status.setToolTip(self.metrics_status.text())
             return
+        self.refresh_metrics_button.setEnabled(True)
 
         labels = {
             "uptime_seconds": lambda value: f"{value // 86400}d {value % 86400 // 3600}h",
@@ -554,6 +562,10 @@ class DashboardWidget(QWidget):
             "max_used_connections": lambda value: f"{value:,}",
             "slow_queries": lambda value: f"{value:,}",
             "questions": lambda value: f"{value:,}",
+            "connections": lambda value: f"{value:,}",
+            "bytes_received": lambda value: f"{value:,}",
+            "bytes_sent": lambda value: f"{value:,}",
+            "aborted_connects": lambda value: f"{value:,}",
         }
         for key, label in self.server_values.items():
             raw = values.get(key)
@@ -569,7 +581,9 @@ class DashboardWidget(QWidget):
                 display_time = stamp.astimezone().strftime("%H:%M:%S")
                 self.metrics_status.setText(f"Live server sample · updated {display_time}")
                 self.metrics_status.setToolTip(
-                    f"Observed at {stamp.astimezone().isoformat(timespec='seconds')}"
+                    f"Observed at {stamp.astimezone().isoformat(timespec='seconds')}. "
+                    "Background refresh runs every 15 seconds when the database worker is idle; "
+                    "sampling pauses during queries and reconnects."
                 )
             except (TypeError, ValueError, OverflowError):
                 self.metrics_status.setText("Live server sample received.")
