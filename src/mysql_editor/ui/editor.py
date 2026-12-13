@@ -602,7 +602,7 @@ class SqlEditor(QPlainTextEdit):
 
         position = _python_index_from_utf16(source, self.textCursor().position())
         active = next(
-            (span for span in spans if span.start <= position <= span.start + len(span.sql)),
+            (span for span in spans if span.start <= position <= span.end),
             None,
         )
         if active is None:
