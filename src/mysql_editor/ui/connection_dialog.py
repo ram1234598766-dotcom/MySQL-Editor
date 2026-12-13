@@ -534,6 +534,17 @@ class ConnectionDialog(QDialog):
             if not Path(config["ca_file"]).is_file():
                 QMessageBox.warning(self, "Certificate file not found", "Select an existing CA certificate file.")
                 return None
+        if (
+            config["environment"] == "Production"
+            and config["tls_mode"] != "Verify server identity"
+        ):
+            QMessageBox.warning(
+                self,
+                "Production TLS policy",
+                "Production profiles require Verify server identity TLS. Select a trusted "
+                "CA certificate when the server uses a private certificate authority.",
+            )
+            return None
         if not self.master_unlocked:
             if not self.repository.has_master_password:
                 try:
