@@ -1,5 +1,9 @@
 # MySQL Editor — Windows Preview Release Notes
 
+## Security hardening
+
+- Update checks are opt-in, use a bounded unauthenticated request to the fixed public GitHub Releases endpoint, and never download or install updates automatically. Redirect responses are rejected so the request and release metadata cannot be redirected to another origin.
+
 **Application version:** 0.1.0  
 **Channel:** Preview — this is an unsigned preview build, not a stable release.  
 **Platform:** Windows 10/11 x64  
