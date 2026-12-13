@@ -898,3 +898,10 @@ Regression tests cover current-line comment/uncomment, selected multi-line block
 - Unqualified column suggestions aggregate metadata from the active scope and visible enclosing scopes, but hide nested query bodies while scanning a parent. Columns from sibling subqueries therefore cannot leak into the current suggestion list.
 - The change uses a conservative lexical scope finder on top of existing comment/string masking; it does not claim full MySQL grammar coverage or type-level semantic analysis.
 - Added regressions for nested alias shadowing, correlated outer alias resolution, and exclusion of sibling-subquery columns. Validation of these tests and all packaging gates is pending the focused PR.
+
+### Developer workflow follow-up — Schema Explorer quick filter — 13 December 2026
+
+**Implementation on branch `feat/schema-explorer-quick-filter`:** add a case-insensitive, local filter for loaded database, table, and view metadata. The filter matches schema-qualified names and object types, keeps matching parent schemas visible, expands only already-loaded schemas with matching children, and never causes metadata requests while the user types. The interface states that collapsed schemas must be expanded before their objects are searchable.
+
+Automated Qt regression coverage verifies table-name filtering, view-type filtering, restoring all nodes when the filter is cleared, parent visibility for matching objects in a non-active schema, database-name matching, and the absence of worker/database requests during filtering.
+

@@ -826,6 +826,26 @@ class MainWindow(QMainWindow):
         self.schema_refresh_button.clicked.connect(self.refresh_schema)
         schema_toolbar.addWidget(self.schema_refresh_button)
         schema_layout.addLayout(schema_toolbar)
+        self.schema_filter = QLineEdit()
+        self.schema_filter.setPlaceholderText("Filter loaded schemas, tables and views…")
+        self.schema_filter.setClearButtonEnabled(True)
+        self.schema_filter.setAccessibleName("Filter loaded schemas, tables and views")
+        self.schema_filter.setAccessibleDescription(
+            "Filters metadata already loaded in the Schema Explorer. Expand a database to load its tables and views."
+        )
+        self.schema_filter.setToolTip(
+            "Case-insensitive local filter for loaded schema names, table names, view names and object types. "
+            "Expand a database to load its objects before searching them."
+        )
+        self.schema_filter.textChanged.connect(self._filter_schema_tree)
+        schema_layout.addWidget(self.schema_filter)
+        self.schema_filter_status = QLabel(
+            "Expand a database to load its tables and views. Filtering stays local."
+        )
+        self.schema_filter_status.setObjectName("mutedText")
+        self.schema_filter_status.setWordWrap(True)
+        self.schema_filter_status.setAccessibleName("Schema filter result count and scope")
+        schema_layout.addWidget(self.schema_filter_status)
         self.schema_tree = QTreeWidget()
         self.schema_tree.setHeaderHidden(True)
         self.schema_tree.setAccessibleName("MySQL databases, tables and views")
@@ -2371,6 +2391,76 @@ class MainWindow(QMainWindow):
                 self.schema_state_label.text() + " Column completion is limited to 10,000 columns."
             )
         self.status.setText(status)
+        self._filter_schema_tree()
+
+    def _filter_schema_tree(self, value: str | None = None) -> None:
+        """Filter loaded database/table/view items without issuing metadata queries."""
+        if not hasattr(self, "schema_tree") or not hasattr(self, "schema_filter_status"):
+            return
+        raw_value = self.schema_filter.text() if value is None else value
+        query = str(raw_value or "").strip().casefold()
+        visible_schemas = 0
+        visible_objects = 0
+
+        for schema_index in range(self.schema_tree.topLevelItemCount()):
+            schema_item = self.schema_tree.topLevelItem(schema_index)
+            schema_data = schema_item.data(0, Qt.ItemDataRole.UserRole) or {}
+            schema_name = str(schema_data.get("schema", "") or "")
+            schema_matches = bool(query and query in schema_name.casefold())
+            matching_children = 0
+            loaded_children = 0
+
+            for child_index in range(schema_item.childCount()):
+                child = schema_item.child(child_index)
+                child_data = child.data(0, Qt.ItemDataRole.UserRole) or {}
+                is_object = child_data.get("kind") == "table"
+                if is_object:
+                    loaded_children += 1
+
+                if not query or schema_matches:
+                    child_matches = True
+                elif is_object:
+                    table_name = str(child_data.get("table", "") or "")
+                    object_type = str(child_data.get("object_type", "") or "")
+                    qualified_name = f"{schema_name}.{table_name}"
+                    searchable = f"{schema_name} {table_name} {qualified_name} {object_type}".casefold()
+                    child_matches = query in searchable
+                else:
+                    child_matches = False
+
+                child.setHidden(not child_matches)
+                if child_matches and is_object:
+                    matching_children += 1
+
+            schema_visible = not query or schema_matches or matching_children > 0
+            schema_item.setHidden(not schema_visible)
+            if schema_visible:
+                visible_schemas += 1
+                visible_objects += loaded_children if (not query or schema_matches) else matching_children
+
+            # A match beneath a collapsed, already-loaded schema should be visible.
+            # Never expand an unloaded schema just because the user typed a filter.
+            if query and matching_children and not schema_item.isExpanded():
+                schema_item.setExpanded(True)
+
+        if not query:
+            self.schema_filter_status.setText(
+                f"{visible_schemas:,} loaded schema(s) · {visible_objects:,} loaded table/view object(s). "
+                "Expand a database to load more objects."
+            )
+        elif visible_objects:
+            self.schema_filter_status.setText(
+                f"{visible_objects:,} matching loaded object(s) in {visible_schemas:,} schema(s). "
+                "Expand other databases to include their objects in the filter."
+            )
+        elif visible_schemas:
+            self.schema_filter_status.setText(
+                f"{visible_schemas:,} matching database(s). Their objects appear after you expand the database."
+            )
+        else:
+            self.schema_filter_status.setText(
+                "No matching loaded objects. Expand a database to load its tables and views, then search again."
+            )
 
     def _schema_item_collapsed(self, item) -> None:
         data = item.data(0, Qt.ItemDataRole.UserRole) or {}
@@ -2431,6 +2521,7 @@ class MainWindow(QMainWindow):
             item.addChild(retry)
             detail = sanitize_error_message(result.get("error"), fallback="")
             self.status.setText(f"Could not load schema {schema}." + (f" {detail}" if detail else ""))
+            self._filter_schema_tree()
             return
 
         for record in result.get("objects", []):
@@ -2459,6 +2550,7 @@ class MainWindow(QMainWindow):
         self._update_all_editor_completions()
         table_count = len(result.get("objects", []))
         self.status.setText(f"Loaded {table_count:,} table/view object(s) from schema {schema}.")
+        self._filter_schema_tree()
 
     def _update_all_editor_completions(self) -> None:
         for index in range(self.editors.count()):
