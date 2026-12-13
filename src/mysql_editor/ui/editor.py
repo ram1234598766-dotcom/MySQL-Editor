@@ -463,7 +463,8 @@ class SqlEditor(QPlainTextEdit):
             "Write MySQL queries here. Press Ctrl+Space to open completion and Ctrl+/ to toggle "
             "MySQL line comments on the current line or selected lines. Use Alt+Up/Down to move "
             "lines, Ctrl+Shift+D to duplicate lines, Tab/Shift+Tab to indent or outdent selected "
-            "lines, and Enter to preserve indentation. matching brackets are highlighted."
+            "lines, Ctrl+G to go to a line/column, and F6/Shift+F6 to navigate SQL statements. "
+            "Enter preserves indentation; matching brackets are highlighted."
         )
         self.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
         font = QFont("Cascadia Code")
