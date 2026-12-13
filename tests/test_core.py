@@ -439,13 +439,13 @@ def test_sqlglot_formatter_refuses_delimiter_scripts_without_changing_source():
         format_sql(source)
 
 def test_statement_span_at_returns_parser_offsets_for_selection_and_delimiter_boundaries():
-    source = "SELECT '🧡;';  \\nSELECT 2;"
+    source = "SELECT '🧡;';  \nSELECT 2;"
     inside = source.index("🧡")
     span = statement_span_at(source, inside)
     assert span is not None
     assert source[span.start:span.end] == "SELECT '🧡;'"
 
-    delimiter_position = source.index(";")
+    delimiter_position = source.index("';") + 1
     delimiter_span = statement_span_at(source, delimiter_position)
     assert delimiter_span == span
 
@@ -459,9 +459,9 @@ def test_statement_span_at_returns_parser_offsets_for_selection_and_delimiter_bo
 
 def test_statement_span_at_preserves_custom_delimiter_body_and_rejects_malformed_directives():
     routine = (
-        "DELIMITER $$\\n"
-        "CREATE PROCEDURE demo() BEGIN SELECT 1; SELECT 2; END$$\\n"
-        "DELIMITER ;\\n"
+        "DELIMITER $$\n"
+        "CREATE PROCEDURE demo() BEGIN SELECT 1; SELECT 2; END$$\n"
+        "DELIMITER ;\n"
         "SELECT 3;"
     )
     span = statement_span_at(routine, routine.index("SELECT 2"))
@@ -470,4 +470,4 @@ def test_statement_span_at_preserves_custom_delimiter_body_and_rejects_malformed
     assert routine[span.start:span.end].endswith("SELECT 2; END")
 
     with pytest.raises(ScriptParseError):
-        statement_span_at("DELIMITER\\nSELECT 1;", 0)
+        statement_span_at("DELIMITER\nSELECT 1;", 0)
