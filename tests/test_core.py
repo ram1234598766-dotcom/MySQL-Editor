@@ -5,6 +5,7 @@ import mysql_editor.core as core_module
 from mysql_editor.core import (
     ScriptParseError, classify_statement, current_statement, current_statement_source,
     format_sql, iter_statement_spans, redact_secrets, sanitize_error_message, split_sql_statements,
+    statement_span_at,
 )
 
 def test_split_semicolons_respects_strings_and_comments():
@@ -436,3 +437,37 @@ def test_sqlglot_formatter_refuses_delimiter_scripts_without_changing_source():
 
     with pytest.raises(ValueError, match="DELIMITER directives"):
         format_sql(source)
+
+def test_statement_span_at_returns_parser_offsets_for_selection_and_delimiter_boundaries():
+    source = "SELECT '🧡;';  \\nSELECT 2;"
+    inside = source.index("🧡")
+    span = statement_span_at(source, inside)
+    assert span is not None
+    assert source[span.start:span.end] == "SELECT '🧡;'"
+
+    delimiter_position = source.index("';") + 1
+    delimiter_span = statement_span_at(source, delimiter_position)
+    assert delimiter_span == span
+
+    whitespace_span = statement_span_at(source, source.index("SELECT 2") - 1)
+    assert whitespace_span == span
+
+    second = statement_span_at(source, source.index("SELECT 2") + 2)
+    assert second is not None
+    assert source[second.start:second.end] == "SELECT 2"
+
+
+def test_statement_span_at_preserves_custom_delimiter_body_and_rejects_malformed_directives():
+    routine = (
+        "DELIMITER $$\\n"
+        "CREATE PROCEDURE demo() BEGIN SELECT 1; SELECT 2; END$$\\n"
+        "DELIMITER ;\\n"
+        "SELECT 3;"
+    )
+    span = statement_span_at(routine, routine.index("SELECT 2"))
+    assert span is not None
+    assert routine[span.start:span.end].startswith("CREATE PROCEDURE demo()")
+    assert routine[span.start:span.end].endswith("SELECT 2; END")
+
+    with pytest.raises(ScriptParseError):
+        statement_span_at("DELIMITER\\nSELECT 1;", 0)
