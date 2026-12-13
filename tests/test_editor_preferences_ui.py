@@ -948,6 +948,7 @@ def test_dashboard_navigation_metrics_templates_and_local_customization(tmp_path
             "density": "compact",
         }
         window._apply_dashboard_preferences(preferences)
+        window._apply_query_outcome("complete", {"duration_ms": 84, "results": []})
         assert settings.values["ui/dashboardLayout"] == "single-column"
         assert settings.values["ui/dashboardDensity"] == "compact"
         assert settings.values["ui/dashboardVisible"] == ["quick_actions", "overview", "open_tabs"]
@@ -957,6 +958,7 @@ def test_dashboard_navigation_metrics_templates_and_local_customization(tmp_path
         assert window.dashboard._card_widgets["connection"].isHidden()
         assert not window.dashboard._card_widgets["quick_actions"].isHidden()
         assert window.dashboard.current_preferences()["order"][0] == "quick_actions"
+        assert window.dashboard.connection_values["last_query"].text() == "84 ms"
         assert window.editors.widget(0).toPlainText() == "SELECT 1;"
     finally:
         window.close()
