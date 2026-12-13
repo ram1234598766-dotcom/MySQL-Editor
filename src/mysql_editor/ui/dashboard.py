@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+from time import monotonic
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QTimer, Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
@@ -21,6 +22,10 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+
+
+METRICS_STALE_AFTER_SECONDS = 45
+METRICS_RATE_MAX_INTERVAL_SECONDS = 120
 
 
 CARD_LABELS = {
@@ -121,6 +126,16 @@ class DashboardWidget(QWidget):
         self.setObjectName("dashboardPage")
         self.setAccessibleName("MySQL Editor dashboard")
         self._preferences = normalize_dashboard_preferences()
+        self._last_metric_sample: dict[str, int] | None = None
+        self._last_metric_sample_at: float | None = None
+        self._last_metric_sample_display = ""
+        self._metrics_fresh_status_text = "Waiting for first background sample."
+        self._metrics_fresh_tooltip = (
+            "MySQL global-status counters are sampled every 15 seconds while the database worker is idle."
+        )
+        self._metrics_connected = True
+        self._metrics_error = False
+        self._metrics_stale = False
         self.metric_values: dict[str, QLabel] = {}
         self.connection_values: dict[str, QLabel] = {}
         self.server_values: dict[str, QLabel] = {}
@@ -129,6 +144,9 @@ class DashboardWidget(QWidget):
         self.template_buttons: dict[str, QPushButton] = {}
         self._card_widgets: dict[str, QFrame] = {}
         self._card_layouts: dict[str, QVBoxLayout] = {}
+        self._metrics_freshness_timer = QTimer(self)
+        self._metrics_freshness_timer.setInterval(5_000)
+        self._metrics_freshness_timer.timeout.connect(self.refresh_metrics_freshness)
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -243,6 +261,9 @@ class DashboardWidget(QWidget):
             ("bytes_received", "BYTES RECEIVED"),
             ("bytes_sent", "BYTES SENT"),
             ("aborted_connects", "ABORTED CONNECTS"),
+            ("questions_per_second", "QUESTIONS / SEC"),
+            ("bytes_received_per_second", "INBOUND / SEC"),
+            ("bytes_sent_per_second", "OUTBOUND / SEC"),
         )
         for index, (key, caption) in enumerate(fields):
             metric = QFrame()
@@ -547,12 +568,35 @@ class DashboardWidget(QWidget):
         }
 
     def set_metrics_pending(self) -> None:
-        """Clear counters from a previous session while the next sample is pending."""
+        """Reset counters when a new MySQL session is connecting or has just connected."""
+        self._last_metric_sample = None
+        self._last_metric_sample_at = None
+        self._last_metric_sample_display = ""
+        self._metrics_fresh_status_text = "Waiting for first background sample."
+        self._metrics_fresh_tooltip = (
+            "MySQL global-status counters are sampled every 15 seconds while the database worker is idle."
+        )
+        self._metrics_connected = True
+        self._metrics_error = False
+        self._metrics_stale = False
         for label in self.server_values.values():
             label.setText("Waiting for server sample")
-        self.metrics_status.setText("Waiting for live MySQL status counters…")
-        self.metrics_status.setToolTip(self.metrics_status.text())
+        self.metrics_status.setText(self._metrics_fresh_status_text)
+        self.metrics_status.setToolTip(self._metrics_fresh_tooltip)
+        self.metrics_status.setAccessibleDescription(self._metrics_fresh_status_text)
         self.refresh_metrics_button.setEnabled(True)
+
+    @staticmethod
+    def _format_server_rate(value: float, metric_kind: str) -> str:
+        """Format counter deltas as readable per-second values."""
+        if metric_kind == "questions":
+            return f"{value:,.1f} q/s"
+        units = ("B/s", "KiB/s", "MiB/s", "GiB/s")
+        unit_index = 0
+        while value >= 1024 and unit_index < len(units) - 1:
+            value /= 1024
+            unit_index += 1
+        return f"{value:,.1f} {units[unit_index]}"
 
     def update_server_metrics(
         self,
@@ -562,25 +606,39 @@ class DashboardWidget(QWidget):
         error: str = "",
         connected: bool = True,
     ) -> None:
-        """Update actual MySQL global status counters and their freshness state."""
+        """Update MySQL counters, derived workload rates and their freshness state."""
         values = metrics if isinstance(metrics, dict) else {}
         if error:
+            self._metrics_error = True
+            self._metrics_connected = True
             self.refresh_metrics_button.setEnabled(True)
             for label in self.server_values.values():
                 label.setText("Unavailable")
-            self.metrics_status.setText(f"Server metrics unavailable · {error}")
+            message = f"Server metrics unavailable · {error}"
+            self.metrics_status.setText(message)
             self.metrics_status.setToolTip(error)
+            self.metrics_status.setAccessibleDescription(message)
             return
         if not connected:
+            self._metrics_connected = False
+            self._metrics_error = False
+            self._last_metric_sample = None
+            self._last_metric_sample_at = None
+            self._last_metric_sample_display = ""
+            self._metrics_stale = False
             self.refresh_metrics_button.setEnabled(False)
             for label in self.server_values.values():
                 label.setText("Not connected")
-            self.metrics_status.setText("Not connected · server metrics pause until reconnect.")
-            self.metrics_status.setToolTip(self.metrics_status.text())
+            message = "Not connected · server metrics pause until reconnect."
+            self.metrics_status.setText(message)
+            self.metrics_status.setToolTip(message)
+            self.metrics_status.setAccessibleDescription(message)
             return
-        self.refresh_metrics_button.setEnabled(True)
 
-        labels = {
+        self._metrics_connected = True
+        self._metrics_error = False
+        self.refresh_metrics_button.setEnabled(True)
+        raw_formatters = {
             "uptime_seconds": lambda value: f"{value // 86400}d {value % 86400 // 3600}h",
             "threads_connected": lambda value: f"{value:,}",
             "threads_running": lambda value: f"{value:,}",
@@ -592,28 +650,120 @@ class DashboardWidget(QWidget):
             "bytes_sent": lambda value: f"{value:,}",
             "aborted_connects": lambda value: f"{value:,}",
         }
-        for key, label in self.server_values.items():
+        current_sample: dict[str, int] = {}
+        for key, formatter in raw_formatters.items():
             raw = values.get(key)
             if isinstance(raw, bool) or not isinstance(raw, int) or raw < 0:
-                label.setText("Unavailable")
+                self.server_values[key].setText("Unavailable")
             else:
-                label.setText(labels[key](raw))
+                current_sample[key] = raw
+                self.server_values[key].setText(formatter(raw))
+
+        sampled_at = monotonic()
+        previous_sample = self._last_metric_sample
+        previous_at = self._last_metric_sample_at
+        elapsed = sampled_at - previous_at if previous_at is not None else None
+        rate_fields = {
+            "questions_per_second": ("questions", "questions"),
+            "bytes_received_per_second": ("bytes_received", "bytes"),
+            "bytes_sent_per_second": ("bytes_sent", "bytes"),
+        }
+        for output_key, (counter_key, metric_kind) in rate_fields.items():
+            current_value = current_sample.get(counter_key)
+            if current_value is None:
+                display = "Unavailable"
+            elif (
+                previous_sample is None
+                or previous_at is None
+                or elapsed is None
+                or elapsed <= 0
+                or elapsed > METRICS_RATE_MAX_INTERVAL_SECONDS
+            ):
+                display = "Calibrating"
+            else:
+                previous_value = previous_sample.get(counter_key)
+                if previous_value is None:
+                    display = "Calibrating"
+                elif current_value < previous_value:
+                    display = "Counter reset · recalibrating"
+                else:
+                    display = self._format_server_rate(
+                        (current_value - previous_value) / elapsed,
+                        metric_kind,
+                    )
+            self.server_values[output_key].setText(display)
+
+        # Replace the baseline after every successful sample. This makes a counter
+        # reset or a long gap self-healing instead of keeping rates invalid forever.
+        self._last_metric_sample = current_sample
+        self._last_metric_sample_at = sampled_at
+        self._metrics_stale = False
+
         if observed_at:
             try:
                 from datetime import datetime
 
                 stamp = datetime.fromisoformat(observed_at.replace("Z", "+00:00"))
-                display_time = stamp.astimezone().strftime("%H:%M:%S")
-                self.metrics_status.setText(f"Live server sample · updated {display_time}")
-                self.metrics_status.setToolTip(
-                    f"Observed at {stamp.astimezone().isoformat(timespec='seconds')}. "
+                local_stamp = stamp.astimezone()
+                display_time = local_stamp.strftime("%H:%M:%S")
+                self._metrics_last_sample_display = display_time
+                self._metrics_fresh_status_text = (
+                    f"Live server sample · updated {display_time}"
+                )
+                self._metrics_fresh_tooltip = (
+                    f"Observed at {local_stamp.isoformat(timespec='seconds')}. "
                     "Background refresh runs every 15 seconds when the database worker is idle; "
-                    "sampling pauses during queries and reconnects."
+                    "sampling pauses during queries and other database operations. "
+                    f"Samples older than {METRICS_STALE_AFTER_SECONDS} seconds are marked stale."
                 )
             except (TypeError, ValueError, OverflowError):
-                self.metrics_status.setText("Live server sample received.")
-        elif values:
-            self.metrics_status.setText("Live server sample received.")
+                self._metrics_last_sample_display = "recently"
+                self._metrics_fresh_status_text = "Live server sample received."
+                self._metrics_fresh_tooltip = (
+                    "The server returned a sample. Background refresh runs every 15 seconds "
+                    "when the database worker is idle."
+                )
+        else:
+            self._metrics_last_sample_display = "recently"
+            self._metrics_fresh_status_text = "Live server sample received."
+            self._metrics_fresh_tooltip = (
+                "The server returned a sample. Background refresh runs every 15 seconds "
+                "when the database worker is idle."
+            )
+        self.metrics_status.setText(self._metrics_fresh_status_text)
+        self.metrics_status.setToolTip(self._metrics_fresh_tooltip)
+        self.metrics_status.setAccessibleDescription(self._metrics_fresh_status_text)
+
+    def refresh_metrics_freshness(self, now_monotonic: float | None = None) -> None:
+        """Mark old samples as stale without presenting their values as current."""
+        if (
+            not self._metrics_connected
+            or self._metrics_error
+            or self._last_metric_sample_at is None
+        ):
+            return
+        now = monotonic() if now_monotonic is None else float(now_monotonic)
+        age_seconds = max(0, int(now - self._last_metric_sample_at))
+        if age_seconds < METRICS_STALE_AFTER_SECONDS:
+            if self._metrics_stale:
+                self._metrics_stale = False
+                self.metrics_status.setText(self._metrics_fresh_status_text)
+                self.metrics_status.setToolTip(self._metrics_fresh_tooltip)
+                self.metrics_status.setAccessibleDescription(
+                    self._metrics_fresh_status_text
+                )
+            return
+
+        self._metrics_stale = True
+        sampled_label = self._metrics_last_sample_display or "the last server sample"
+        message = f"Stale · {sampled_label} · {age_seconds}s ago"
+        self.metrics_status.setText(message)
+        self.metrics_status.setToolTip(
+            "The values above are retained from the last successful sample and are not current. "
+            "Automatic sampling may be delayed while a query or another database operation is active. "
+            "Choose Refresh now to request a new sample."
+        )
+        self.metrics_status.setAccessibleDescription(message)
 
     def update_snapshot(self, snapshot: dict) -> None:
         """Refresh visible dashboard values from the local MainWindow session state."""
@@ -760,6 +910,15 @@ class DashboardWidget(QWidget):
         index = item.data(Qt.ItemDataRole.UserRole)
         if isinstance(index, int):
             self.tab_requested.emit(index)
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._metrics_freshness_timer.start()
+        self.refresh_metrics_freshness()
+
+    def hideEvent(self, event) -> None:
+        self._metrics_freshness_timer.stop()
+        super().hideEvent(event)
 
 
 class DashboardPreferencesDialog(QDialog):
