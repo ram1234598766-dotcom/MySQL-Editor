@@ -40,6 +40,10 @@ The interface should feel considered and quick on an ordinary Windows laptop as 
 
 ---
 
+## Reliability hardening record
+
+The workbench now treats a lost MySQL connection during an uncertain transaction outcome as ambiguous: cached table previews are invalidated instead of being restored as though the server definitely rolled back. Re-preview affected tables after reconnecting before editing or exporting. This protects local presentation integrity but cannot determine whether the server applied a statement or COMMIT; operators must verify the server-side outcome.
+
 ## 2. Current baseline and recent work
 
 The repository is already a native PySide6 application with horizontal workspace navigation, query tabs, a SQL editor, results grid, schema/history/snippet panels, background database worker, connection profiles, a local master-password gate, Windows Credential Manager storage, CSV/JSON/NDJSON export, a guided tour, and Windows installer/portable packaging.

@@ -313,7 +313,9 @@ class DatabaseWorker(QThread):
                                 "preview_restore_errors": [],
                             }
                             if connection_lost:
-                                preview_restore = self._close_connection()
+                                preview_restore = self._close_connection(
+                                    transaction_outcome_known=False
+                                )
                             result = {
                                 "ok": False, "error": safe_db_error(exc),
                                 "connection_lost": connection_lost,
@@ -548,10 +550,30 @@ class DatabaseWorker(QThread):
         self._invalid_table_previews.update(result_ids)
         return sorted(result_ids)
 
-    def _close_connection(self) -> dict[str, Any]:
-        # Closing a connection can implicitly roll back uncommitted cell edits. Keep
-        # the local result cache and the visible table-preview snapshot consistent.
-        preview_rows, preview_errors = self._restore_table_preview_undo()
+    def _close_connection(
+        self, *, transaction_outcome_known: bool = True,
+    ) -> dict[str, Any]:
+        """Close the session without presenting uncertain transaction data as authoritative.
+
+        An explicit disconnect/replacement closes a known live session, so MySQL rolls
+        back its uncommitted work and the local preview snapshots can be restored.
+        After a network failure, the outcome of the last statement or COMMIT may be
+        unknown. In that case, invalidate cached table previews instead of guessing
+        whether the server committed or rolled back.
+        """
+        preview_rows: list[dict[str, Any]] = []
+        preview_errors: list[str] = []
+        preview_invalidated: list[str] = []
+        preview_invalidation_reason = ""
+        if transaction_outcome_known:
+            preview_rows, preview_errors = self._restore_table_preview_undo()
+        else:
+            preview_invalidated = self._invalidate_table_previews()
+            self._table_preview_undo.clear()
+            preview_invalidation_reason = (
+                "The MySQL connection was lost while a transaction outcome may have been "
+                "uncertain. Refresh this table before editing or exporting it."
+            )
         with self._lock:
             connection = self._connection
             self._connection = None
@@ -564,10 +586,14 @@ class DatabaseWorker(QThread):
                 connection.close()
             except Exception:
                 pass
-        return {
+        result = {
             "preview_rollback_rows": preview_rows,
             "preview_restore_errors": preview_errors,
         }
+        if not transaction_outcome_known:
+            result["preview_invalidated_result_ids"] = preview_invalidated
+            result["preview_invalidation_reason"] = preview_invalidation_reason
+        return result
 
     def _dispatch(self, action: str, payload: dict[str, Any]) -> dict[str, Any]:
         if action == "connect":
@@ -805,7 +831,7 @@ class DatabaseWorker(QThread):
         if chosen_result_id in getattr(self, "_invalid_table_previews", set()):
             return {
                 "ok": False,
-                "error": "This table preview may be stale after ROLLBACK TO SAVEPOINT. Refresh the table before loading more rows.",
+                "error": "This table preview is stale and must be refreshed. Refresh the table before loading more rows.",
                 "result_id": chosen_result_id,
                 "offset": page_offset,
                 "rows": [],
@@ -922,7 +948,7 @@ class DatabaseWorker(QThread):
         if chosen_result_id in getattr(self, "_invalid_table_previews", set()):
             return {
                 "ok": False,
-                "error": "This table preview may be stale after ROLLBACK TO SAVEPOINT. Refresh the table before filtering it.",
+                "error": "This table preview is stale and must be refreshed. Refresh the table before filtering it.",
             }
 
         view_id = uuid.uuid4().hex
@@ -1192,7 +1218,7 @@ class DatabaseWorker(QThread):
         if chosen_result_id in getattr(self, "_invalid_table_previews", set()):
             return {
                 "ok": False,
-                "error": "This table preview may be stale after ROLLBACK TO SAVEPOINT. Refresh it before sorting.",
+                "error": "This table preview is stale and must be refreshed. Refresh it before sorting.",
                 "result_id": chosen_result_id,
             }
 
@@ -1475,6 +1501,21 @@ class DatabaseWorker(QThread):
                                 self._spool.rollback()
                             except Exception:
                                 pass
+                    preview_invalidation_reason = ""
+                    if connection_lost:
+                        connection_preview_state = self._close_connection(
+                            transaction_outcome_known=False
+                        )
+                        preview_invalidated_result_ids.extend(
+                            result_id
+                            for result_id in connection_preview_state.get(
+                                "preview_invalidated_result_ids", []
+                            )
+                            if result_id not in preview_invalidated_result_ids
+                        )
+                        preview_invalidation_reason = str(
+                            connection_preview_state.get("preview_invalidation_reason") or ""
+                        )
                     results.append({
                         "headers": ["Error"], "rows": [[safe_db_error(exc)]], "row_count": 1,
                         "kind": "error", "interrupted": interrupted,
@@ -1492,20 +1533,11 @@ class DatabaseWorker(QThread):
                         "preview_rollback_rows": preview_rollback_rows,
                         "preview_restore_errors": preview_restore_errors,
                         "preview_invalidated_result_ids": preview_invalidated_result_ids,
+                        "preview_invalidation_reason": preview_invalidation_reason,
                         "preview_transaction_finalized": preview_transaction_finalized,
                     }
                 finally:
-                    try:
-                        cursor.close()
-                    finally:
-                        if connection_lost:
-                            preview_restore = self._close_connection()
-                            preview_rollback_rows.extend(
-                                preview_restore.get("preview_rollback_rows", [])
-                            )
-                            preview_restore_errors.extend(
-                                preview_restore.get("preview_restore_errors", [])
-                            )
+                    cursor.close()
         finally:
             with self._lock:
                 self._active_query = False
@@ -1971,7 +2003,7 @@ class DatabaseWorker(QThread):
         if result_id in self._invalid_table_previews:
             return {
                 "ok": False,
-                "error": "This table preview may be stale after ROLLBACK TO SAVEPOINT. Refresh the table before paging.",
+                "error": "This table preview is stale and must be refreshed. Refresh the table before paging.",
                 "result_id": result_id,
             }
         state = self._table_preview_states.get(result_id)
@@ -2353,7 +2385,7 @@ class DatabaseWorker(QThread):
         if result_id in getattr(self, "_invalid_table_previews", set()):
             return {
                 "ok": False,
-                "error": "This table preview may be stale after ROLLBACK TO SAVEPOINT. Refresh the table before editing.",
+                "error": "This table preview is stale and must be refreshed. Refresh the table before editing.",
                 "transaction_open": bool(getattr(connection, "in_transaction", False))
                 if connection is not None else False,
             }
@@ -2638,7 +2670,9 @@ class DatabaseWorker(QThread):
                 "preview_restore_errors": [],
             }
             if connection_lost:
-                preview_restore = self._close_connection()
+                preview_restore = self._close_connection(
+                    transaction_outcome_known=False
+                )
             try:
                 transaction_open = bool(getattr(connection, "in_transaction", False))
             except Exception:
@@ -2663,7 +2697,7 @@ class DatabaseWorker(QThread):
         if result_id in getattr(self, "_invalid_table_previews", set()):
             return {
                 "ok": False,
-                "error": "This table preview may be stale after ROLLBACK TO SAVEPOINT. Refresh the table before exporting.",
+                "error": "This table preview is stale and must be refreshed. Refresh the table before exporting.",
             }
         if self._spool is None:
             return {"ok": False, "error": "The result cache is no longer available."}
@@ -2786,7 +2820,7 @@ class DatabaseWorker(QThread):
             return {
                 "ok": False,
                 "error": (
-                    "This table preview may be stale after ROLLBACK TO SAVEPOINT. "
+                    "This table preview is stale and must be refreshed. "
                     "Refresh the table before exporting."
                 ),
             }
@@ -2941,7 +2975,7 @@ class DatabaseWorker(QThread):
             return {
                 "ok": False,
                 "error": (
-                    "This table preview may be stale after ROLLBACK TO SAVEPOINT. "
+                    "This table preview is stale and must be refreshed. "
                     "Refresh the table before exporting."
                 ),
             }
