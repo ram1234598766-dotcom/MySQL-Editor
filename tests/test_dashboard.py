@@ -31,7 +31,7 @@ def test_dashboard_preferences_normalize_unknown_duplicate_and_invalid_values():
     assert preferences == {
         "order": [
             "quick_actions", "overview", "server_metrics", "connection", "workspace_context",
-            "open_tabs", "recent_history", "saved_queries", "starter_queries"
+            "results", "open_tabs", "recent_history", "saved_queries", "starter_queries"
         ],
         "visible": ["open_tabs", "overview"],
         "layout": "two-column",
