@@ -36,6 +36,9 @@ def test_dashboard_preferences_normalize_unknown_duplicate_and_invalid_values():
         "layout": "two-column",
         "density": "comfortable",
     }
+    assert normalize_dashboard_preferences(visible="corrupted")["visible"] == list(
+        DEFAULT_DASHBOARD_PREFERENCES["visible"]
+    )
 
 
 def test_dashboard_preferences_default_safely_when_settings_are_missing():
@@ -62,6 +65,7 @@ def test_dashboard_snapshot_updates_metrics_and_open_tab_navigation():
 
     assert dashboard.metric_values["connection"].text() == "Connected"
     assert dashboard.metric_values["schema"].text() == "app_db"
+    assert dashboard.metric_values["schema"].textFormat() == Qt.TextFormat.PlainText
     assert dashboard.metric_values["tabs"].text() == "2"
     assert dashboard.metric_values["rows"].text() == "1,250"
     assert dashboard.connection_values["last_query"].text() == "83 ms"
