@@ -1,12 +1,15 @@
 """Offscreen regression tests for SQL completion and result filtering."""
 import os
 
+import pytest
+
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QEvent, Qt
 from PySide6.QtGui import QKeyEvent, QTextCursor
 from PySide6.QtWidgets import QApplication
 
+from mysql_editor.core import ScriptParseError
 from mysql_editor.ui.editor import SqlEditor, _matching_bracket_positions
 from mysql_editor.ui.main_window import ResultsFilterProxyModel, ResultsModel
 
@@ -1409,6 +1412,125 @@ def test_editor_keyboard_help_documents_line_editing_shortcuts():
         assert "Alt+Up/Down" in description
         assert "Ctrl+Shift+D" in description
         assert "Tab/Shift+Tab" in description
+    finally:
+        editor.deleteLater()
+        _APP.processEvents()
+
+def test_go_to_line_column_uses_one_based_coordinates_and_clamps_to_line_end():
+    editor = SqlEditor()
+    editor.setPlainText("SELECT 1\nFROM orders")
+    try:
+        assert editor.set_cursor_line_column(2, 999) == (2, len("FROM orders") + 1)
+        assert editor.textCursor().blockNumber() == 1
+        assert editor.textCursor().positionInBlock() == len("FROM orders")
+
+        assert editor.set_cursor_line_column(1, 1) == (1, 1)
+        assert editor.textCursor().blockNumber() == 0
+        assert editor.textCursor().positionInBlock() == 0
+
+        assert editor.set_cursor_line_column(0, 1) is None
+        assert editor.set_cursor_line_column(3, 1) is None
+        assert editor.set_cursor_line_column(1, 0) is None
+    finally:
+        editor.deleteLater()
+        _APP.processEvents()
+
+
+def test_go_to_line_column_handles_empty_lines_and_end_of_document():
+    editor = SqlEditor()
+    editor.setPlainText("SELECT 1\n\nFROM orders")
+    try:
+        assert editor.set_cursor_line_column(2, 1) == (2, 1)
+        assert editor.textCursor().blockNumber() == 1
+        assert editor.textCursor().positionInBlock() == 0
+
+        last_column = len("FROM orders") + 1
+        assert editor.set_cursor_line_column(3, last_column) == (3, last_column)
+        assert editor.textCursor().position() == len("SELECT 1\n\nFROM orders")
+    finally:
+        editor.deleteLater()
+        _APP.processEvents()
+
+
+def test_statement_navigation_uses_mysql_boundaries_and_never_wraps():
+    editor = SqlEditor()
+    source = "SELECT '🧡';\nSELECT 'a;b';\nSELECT 3;"
+    try:
+        editor.setPlainText(source)
+        cursor = editor.textCursor()
+        cursor.setPosition(0)
+        editor.setTextCursor(cursor)
+
+        assert editor.navigate_statement(1)
+        assert editor.textCursor().blockNumber() == 1
+        assert editor.textCursor().positionInBlock() == 0
+
+        assert editor.navigate_statement(1)
+        assert editor.textCursor().blockNumber() == 2
+        assert editor.textCursor().positionInBlock() == 0
+        assert not editor.navigate_statement(1)
+
+        assert editor.navigate_statement(-1)
+        assert editor.textCursor().blockNumber() == 1
+        assert editor.navigate_statement(-1)
+        assert editor.textCursor().blockNumber() == 0
+        assert not editor.navigate_statement(-1)
+        assert editor.toPlainText() == source
+    finally:
+        editor.deleteLater()
+        _APP.processEvents()
+
+
+def test_statement_navigation_treats_delimited_stored_program_body_as_one_stop():
+    editor = SqlEditor()
+    source = (
+        "DELIMITER $$\n"
+        "CREATE PROCEDURE demo() BEGIN SELECT 1; SELECT 2; END$$\n"
+        "DELIMITER ;\n"
+        "SELECT 3;"
+    )
+    try:
+        editor.setPlainText(source)
+        cursor = editor.textCursor()
+        cursor.setPosition(0)
+        editor.setTextCursor(cursor)
+
+        assert editor.navigate_statement(1)
+        assert editor.textCursor().blockNumber() == 1
+
+        assert editor.navigate_statement(1)
+        assert editor.textCursor().blockNumber() == 3
+        assert editor.textCursor().block().text() == "SELECT 3;"
+        assert not editor.navigate_statement(1)
+    finally:
+        editor.deleteLater()
+        _APP.processEvents()
+
+
+def test_statement_navigation_rejects_malformed_delimiter_without_moving_cursor():
+    editor = SqlEditor()
+    editor.setPlainText("DELIMITER\nSELECT 1;")
+    try:
+        cursor = editor.textCursor()
+        cursor.setPosition(0)
+        editor.setTextCursor(cursor)
+
+        with pytest.raises(ScriptParseError):
+            editor.navigate_statement(1)
+
+        assert editor.textCursor().position() == 0
+        assert editor.toPlainText() == "DELIMITER\nSELECT 1;"
+    finally:
+        editor.deleteLater()
+        _APP.processEvents()
+
+
+def test_editor_keyboard_help_documents_line_and_statement_navigation():
+    editor = SqlEditor()
+    try:
+        description = editor.accessibleDescription()
+        assert "Ctrl+G" in description
+        assert "F6/Shift+F6" in description
     finally:
         editor.deleteLater()
         _APP.processEvents()

@@ -13,6 +13,7 @@
 
 - **SQL editor line comments:** Press Ctrl+/ to comment or uncomment the current line or selected block with MySQL `-- ` line comments. Indentation and selection are preserved; the edit is a single undo step.
 - **SQL editor block-editing commands:** Tab/Shift+Tab indents/outdents selected lines; Ctrl+Shift+D duplicates the current line or selected block; Alt+Up/Down moves the current line or selected block. Commands preserve selection direction and Unicode cursor positions and can be undone in one step.
+- **SQL editor navigation:** Ctrl+G opens a one-based line/column navigator with per-line column limits. F6/Shift+F6 moves between statements using the same MySQL DELIMITER-aware boundary scanner as execution; stored-program bodies remain a single navigation stop and malformed directives are reported.
 - **Scoped SQL completion:** Qualified-column completion resolves the innermost nested query's aliases before checking visible correlated outer scopes. An unresolved or ambiguous local alias blocks fallback to a same-named outer alias. It does not mix in table columns from unrelated sibling subqueries; the feature remains a context heuristic rather than full MySQL semantic analysis.
 
 ## What's new in this preview
