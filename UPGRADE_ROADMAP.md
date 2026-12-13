@@ -278,6 +278,7 @@ Tasks, in priority order:
 3. Add clear keyboard-first completion behavior: Ctrl+Space opens it; Up/Down choose; Enter/Tab accept according to the documented rule; Esc dismisses; focus remains in the editor.
 4. Support bracket/parenthesis matching, smarter indentation and safe auto-pairing only if it can be regression-tested without disrupting strings/comments or pasted blocks.
 - [x] Add keyboard-first block editing: indent/outdent selected lines, duplicate current/selected lines, and move current/selected lines up/down. Preserve UTF-16 cursor positions, selection orientation, one-step undo, and boundary no-op behavior.
+- [x] Add Go to Line / Column navigation and previous/next SQL statement commands. Use one-based coordinates, clamp columns to line bounds, navigate with the same DELIMITER-aware statement scanner as execution, and fail visibly on malformed directives.
 5. Replace simplistic Find/Replace prompts with a compact, keyboard-accessible find bar, match count, next/previous and case-sensitivity controls.
 6. Improve the editor status surface with line/column, current selection length, file dirty state and a clear active-connection indicator.
 7. Add configurable editor font, tab width, line numbers and current-line highlight; consider minimap only if it can be built without harming performance.
