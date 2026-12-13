@@ -1,6 +1,6 @@
 # MySQL Editor
 
-**A native Windows desktop SQL workspace for MySQL.**
+**A local-first Windows SQL workbench for MySQL developers, database engineers, DBAs, and data operators.**
 
 MySQL Editor is a local-first desktop application for connecting to a MySQL server, writing and running SQL, exploring schemas, inspecting results, and exporting data. It is built with Python and PySide6/Qt. Its independent runtime lives under **src/mysql_editor/** and does not import components from the legacy MySQL IDLE application.
 
@@ -20,6 +20,7 @@ MySQL Editor is a local-first desktop application for connecting to a MySQL serv
 - [Schema, history, and snippets](#schema-history-and-snippets)
 - [Keyboard shortcuts](#keyboard-shortcuts)
 - [Security and privacy](#security-and-privacy)
+- [Team operations and production use](#team-operations-and-production-use)
 - [Run from source](#run-from-source)
 - [Build Windows packages](#build-windows-packages)
 - [Testing and CI](#testing-and-ci)
@@ -49,6 +50,7 @@ MySQL Editor is a local-first desktop application for connecting to a MySQL serv
 - **Explain SELECT** requests `EXPLAIN FORMAT=JSON` for the statement under the cursor and opens an expandable operation tree plus the original JSON. Optimizer costs/row counts are estimates; this does not execute the SELECT. If the server doesn't support JSON EXPLAIN or the request fails, the workspace reports the issue without running the original query.
 - Schema tree for databases, tables, and views; double-click a table for a limited preview.
 - Commit and Rollback controls, query history that is opt-in, and high-impact SQL confirmation prompts.
+- Environment-aware connection profiles labelled Unclassified, Development, Staging, or Production. The environment is visible in the connection context and bound into query-tab target identity; Production and Unclassified profiles require explicit confirmation before statements the local advisory considers potentially mutating are submitted. Existing profiles migrate to Unclassified for operator review. This is a client-side safeguard, not server-side authorization.
 
 ### Results and release engineering
 - Switch between results returned by different statements in a script.
@@ -263,6 +265,10 @@ The master password is an application-session gate local to this PC. It is not a
 The app connects directly from this computer to the MySQL host and port selected by the user. This desktop implementation has no hosted account system, mandatory relay service, analytics endpoint, advertisements, or usage telemetry. SQL and credentials are sent to the database server subject to the selected protocol and TLS policy. Automatic update checks are off by default; when enabled, they request the public latest stable GitHub Release metadata using the app version in its User-Agent. A one-time check can also be started from Help → Check for updates without enabling startup checks. GitHub receives normal request metadata such as the network IP address. The update request does not include SQL, database connection details, credentials, result rows, or usage history. See PRIVACY_POLICY.md for details.
 
 See **SECURITY.md** and **PRIVACY_POLICY.md** for policy details.
+
+## Team operations and production use
+
+The [Team Operations guide](TEAM-OPERATIONS.md) explains environment classification, production SQL confirmations, least-privilege deployment patterns, workstation data handling, adoption checks, and current organization-level gaps. It is explicit about what MySQL Editor does not provide today, including SSO, centralized policy management, shared team workspaces, centralized audit records, or a production change-approval service. The environment labels and local SQL advisory do not replace MySQL grants or an organization's change-management controls.
 
 ## Run from source
 
