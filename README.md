@@ -46,7 +46,7 @@ MySQL Editor is a local-first desktop application for connecting to a MySQL serv
 ### Database work
 - Execute the statement under the cursor, highlighted SQL, or the whole script.
 - Dedicated database worker thread keeps SQL execution and schema reads off the Qt UI event loop.
-- Configurable connection TLS policy and finite connection/read/write timeouts.
+- Configurable connection TLS policy and finite connection/read/write timeouts. The database worker independently validates the host, username, port, timeout bounds, TLS policy, and any supplied strict-mode CA file before calling the driver; unknown TLS-policy values fail closed rather than silently becoming automatic TLS.
 - **Explain SELECT** requests `EXPLAIN FORMAT=JSON` for the statement under the cursor and opens an expandable operation tree plus the original JSON. Optimizer costs/row counts are estimates; this does not execute the SELECT. If the server doesn't support JSON EXPLAIN or the request fails, the workspace reports the issue without running the original query.
 - Schema tree for databases, tables, and views; double-click a table for a limited preview.
 - Commit and Rollback controls, query history that is opt-in, and high-impact SQL confirmation prompts.
