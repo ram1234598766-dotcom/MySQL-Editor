@@ -180,6 +180,8 @@ QLabel#pageTitle { font-size: @TYPE_PAGE_TITLE@px; font-weight: 700; }
 QLabel#panelTitle { font-size: @TYPE_PANEL_TITLE@px; font-weight: 650; }
 QLabel#sectionLabel { color: @STYLE_SECTION_LABEL@; font-size: @TYPE_CAPTION@px; font-weight: 700; padding: 4px 8px; }
 QLabel#connectionBadge { color: @STYLE_CONNECTION_SUCCESS_TEXT@; background: @STYLE_CONNECTION_SUCCESS_BACKGROUND@; border: 1px solid @STYLE_CONNECTION_SUCCESS_BORDER@; border-radius: 8px; padding: 7px 10px; }
+QLabel#connectionBadge[connectionEnvironment="Production"], QLabel#connectionBadge[connectionEnvironment="Unclassified"] { color: @COLOR_STATUS_WARNING@; background: @STYLE_SECURITY_SURFACE@; border: 1px solid @COLOR_STATUS_WARNING@; }
+QLabel#connectionBadge[connectionEnvironment="Staging"] { color: @COLOR_ACCENT_SECONDARY@; background: @COLOR_SURFACE_RAISED@; border: 1px solid @COLOR_ACCENT_SECONDARY@; }
 QLabel#connectionBadge[connectionState="lost"] { color: @COLOR_STATUS_DANGER@; background: @STYLE_CONNECTION_LOST_BACKGROUND@; border: 1px solid @STYLE_CONNECTION_LOST_BORDER@; border-radius: 8px; padding: 7px 10px; }
 QLabel#connectionBadge[connectionState="disconnected"] { color: @COLOR_TEXT_SECONDARY@; background: @COLOR_SURFACE_RAISED@; border: 1px solid @COLOR_BORDER_SUBTLE@; border-radius: 8px; padding: 7px 10px; }
 QWidget#statusStrip { background: @STYLE_MENU_BACKGROUND@; border-top: 1px solid @STYLE_STATUS_STRIP_BORDER@; }
