@@ -969,7 +969,10 @@ def test_dashboard_navigation_metrics_templates_and_local_customization(tmp_path
 
 def test_dashboard_customization_is_restored_from_local_settings(tmp_path, monkeypatch):
     settings = SettingsStub()
-    saved_order = ["connection", "quick_actions", "overview", "open_tabs", "starter_queries"]
+    saved_order = [
+        "connection", "quick_actions", "overview", "server_metrics", "workspace_context",
+        "open_tabs", "recent_history", "saved_queries", "starter_queries",
+    ]
     saved_visible = ["overview", "open_tabs", "quick_actions"]
     settings.values.update({
         "ui/dashboardOrder": saved_order,
