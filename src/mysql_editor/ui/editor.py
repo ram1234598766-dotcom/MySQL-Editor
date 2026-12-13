@@ -15,7 +15,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QCompleter, QPlainTextEdit, QTextEdit, QWidget
 
-from mysql_editor.core import iter_statement_spans
+from mysql_editor.core import iter_statement_spans, statement_span_at
 from mysql_editor.ui.preferences import normalize_tab_width
 from mysql_editor.ui.theme import EDITOR_PALETTES, resolve_theme
 
@@ -1324,6 +1324,33 @@ class SqlEditor(QPlainTextEdit):
             QTextCursor.MoveMode.KeepAnchor,
         )
         self.setTextCursor(restored)
+        self.ensureCursorVisible()
+        self.highlight_current_line()
+        return True
+
+    def select_current_statement(self) -> bool:
+        """Select the SQL statement under the caret without executing or editing it.
+
+        Statement boundaries come from the shared MySQL script scanner. The selected
+        range excludes the active delimiter but includes comments attached to that
+        statement. Returns False when no statement is associated with the caret.
+        Malformed DELIMITER directives raise the script parser's ValueError subtype.
+        """
+        source = self.toPlainText()
+        python_position = _python_index_from_utf16(
+            source,
+            self.textCursor().position(),
+        )
+        span = statement_span_at(source, python_position)
+        if span is None:
+            return False
+
+        start = _qt_position_from_python_index(source, span.start)
+        end = _qt_position_from_python_index(source, span.end)
+        cursor = QTextCursor(self.document())
+        cursor.setPosition(start)
+        cursor.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
+        self.setTextCursor(cursor)
         self.ensureCursorVisible()
         self.highlight_current_line()
         return True
