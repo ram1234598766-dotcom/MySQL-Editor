@@ -104,9 +104,6 @@ def json_value(value: Any) -> Any:
 def parse_dashboard_status_rows(rows: list[tuple[Any, ...]]) -> dict[str, int]:
     """Extract a small allowlisted set of numeric MySQL status counters."""
     metrics: dict[str, int] = {}
-    reverse_fields = {
-        field: key for key, field in DASHBOARD_STATUS_FIELDS.items()
-    }
     for row in rows:
         if not isinstance(row, (list, tuple)) or len(row) < 2:
             continue
