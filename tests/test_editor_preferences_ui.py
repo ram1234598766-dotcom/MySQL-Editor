@@ -962,3 +962,43 @@ def test_dashboard_navigation_metrics_templates_and_local_customization(tmp_path
         window.close()
         repository.close()
         _APP.processEvents()
+
+
+
+def test_dashboard_customization_is_restored_from_local_settings(tmp_path, monkeypatch):
+    settings = SettingsStub()
+    saved_order = ["connection", "quick_actions", "overview", "open_tabs", "starter_queries"]
+    saved_visible = ["overview", "open_tabs", "quick_actions"]
+    settings.values.update({
+        "ui/dashboardOrder": saved_order,
+        "ui/dashboardVisible": saved_visible,
+        "ui/dashboardLayout": "single-column",
+        "ui/dashboardDensity": "compact",
+    })
+    monkeypatch.setattr("mysql_editor.ui.main_window.QSettings", lambda: settings)
+    repository = LocalRepository(tmp_path / "dashboard-restore.sqlite3")
+    worker = StubWorker()
+    profile = {
+        "id": "profile-dashboard-restore", "name": "Development", "host": "localhost",
+        "port": 3306, "username": "reader",
+    }
+    config = {
+        "host": "localhost", "port": 3306, "username": "reader",
+        "default_schema": "app_db", "tls_mode": "Verify identity",
+    }
+    window = MainWindow(
+        worker, repository, object(), profile, config,
+        {"database": "app_db", "server_version": "8.4.3"},
+    )
+    try:
+        preferences = window.dashboard.current_preferences()
+        assert preferences["order"] == saved_order
+        assert preferences["visible"] == saved_visible
+        assert preferences["layout"] == "single-column"
+        assert preferences["density"] == "compact"
+        assert window.dashboard._card_widgets["connection"].isHidden()
+        assert not window.dashboard._card_widgets["overview"].isHidden()
+    finally:
+        window.close()
+        repository.close()
+        _APP.processEvents()
