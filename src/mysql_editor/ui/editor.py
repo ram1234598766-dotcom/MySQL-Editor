@@ -1286,7 +1286,7 @@ class SqlEditor(QPlainTextEdit):
 
         mapped = []
         for line_number, column in endpoint_locations:
-            target_line = max(0, min(map_line(line_number, column), len(lines) - 1))
+            target_line = max(0, min(map_line(line_number, column), len(lines)))
             target_column = max(0, map_column(line_number, column))
             mapped.append(absolute_position(target_line, target_column))
 
