@@ -1242,6 +1242,12 @@ def test_production_profile_requires_confirmation_for_bounded_writes(tmp_path, m
         assert worker.submissions[0][0] == "query"
         assert worker.submissions[0][1]["sql"] == sql
     finally:
+        window._query_running = False
+        window._jobs.clear()
+        for index in range(window.editors.count()):
+            editor = window.editors.widget(index)
+            if editor is not None:
+                editor.document().setModified(False)
         window.close()
         repository.close()
         _APP.processEvents()
@@ -1262,6 +1268,12 @@ def test_production_profile_cancellation_prevents_mutating_sql_submission(tmp_pa
         assert worker.submissions == []
         assert "not submitted" in window.status.text().casefold()
     finally:
+        window._query_running = False
+        window._jobs.clear()
+        for index in range(window.editors.count()):
+            editor = window.editors.widget(index)
+            if editor is not None:
+                editor.document().setModified(False)
         window.close()
         repository.close()
         _APP.processEvents()
@@ -1285,6 +1297,12 @@ def test_production_profile_read_only_sql_does_not_trigger_write_confirmation(tm
         assert worker.submissions[0][0] == "query"
         assert worker.submissions[0][1]["sql"] == sql
     finally:
+        window._query_running = False
+        window._jobs.clear()
+        for index in range(window.editors.count()):
+            editor = window.editors.widget(index)
+            if editor is not None:
+                editor.document().setModified(False)
         window.close()
         repository.close()
         _APP.processEvents()
