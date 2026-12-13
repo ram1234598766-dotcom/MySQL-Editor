@@ -1042,3 +1042,69 @@ def test_dashboard_actions_reuse_editor_and_history_workflows(tmp_path, monkeypa
         window.close()
         repository.close()
         _APP.processEvents()
+
+
+
+def test_dashboard_switches_result_sets_without_submitting_sql(tmp_path, monkeypatch):
+    settings = SettingsStub()
+    monkeypatch.setattr("mysql_editor.ui.main_window.QSettings", lambda: settings)
+    repository = LocalRepository(tmp_path / "dashboard-results.sqlite3")
+    worker = StubWorker()
+    window = MainWindow(
+        worker,
+        repository,
+        object(),
+        {"id": "profile-results", "name": "Development", "host": "localhost", "port": 3306, "username": "reader"},
+        {"host": "localhost", "port": 3306, "username": "reader", "default_schema": "app_db", "tls_mode": "Automatic TLS"},
+        {"database": "app_db", "server_version": "8.4.3"},
+    )
+    try:
+        window._query_results = [
+            {"result_id": "result-a", "kind": "rows", "headers": ["id"], "rows": [[1]], "row_count": 1},
+            {"result_id": "result-b", "kind": "rows", "headers": ["name"], "rows": [["two"]], "row_count": 1},
+        ]
+        window.result_picker.addItems(["Result 1 · SELECT id", "Result 2 · SELECT name"])
+        window._current_result_id = "result-a"
+        window._select_result(0)
+        before = list(worker.submissions)
+
+        window._navigate("Dashboard")
+        _APP.processEvents()
+        assert window.dashboard.results_list.count() == 2
+        window.dashboard.results_list.itemActivated.emit(window.dashboard.results_list.item(1))
+
+        assert window.workspace_stack.currentWidget() is window.center
+        assert window.result_picker.currentIndex() == 1
+        assert window.result_model.headers == ["name"]
+        assert window.result_model.rows == [["two"]]
+        assert worker.submissions == before
+    finally:
+        window.close()
+        repository.close()
+        _APP.processEvents()
+
+
+def test_dashboard_transaction_actions_use_existing_worker_guard(tmp_path, monkeypatch):
+    settings = SettingsStub()
+    monkeypatch.setattr("mysql_editor.ui.main_window.QSettings", lambda: settings)
+    repository = LocalRepository(tmp_path / "dashboard-transaction-actions.sqlite3")
+    worker = StubWorker()
+    window = MainWindow(
+        worker,
+        repository,
+        object(),
+        {"id": "profile-transactions", "name": "Development", "host": "localhost", "port": 3306, "username": "reader"},
+        {"host": "localhost", "port": 3306, "username": "reader", "default_schema": "app_db", "tls_mode": "Automatic TLS"},
+        {"database": "app_db", "server_version": "8.4.3"},
+    )
+    try:
+        window._transaction_open = True
+        window._navigate("Dashboard")
+        window.dashboard.action_buttons["commit"].click()
+
+        assert worker.submissions[-1][0] == "commit"
+        assert window.dashboard.workspace_values["transaction"].text().startswith("Open")
+    finally:
+        window.close()
+        repository.close()
+        _APP.processEvents()
