@@ -1469,7 +1469,7 @@ class MainWindow(QMainWindow):
         if action in {"commit", "rollback"}:
             self._transaction_action_pending = True
             self._sync_connection_controls()
-            self._queue_dashboard_refresh()
+            self._refresh_dashboard()
         if action == "query":
             self._cancellation_requested = False
             self._query_running = True
