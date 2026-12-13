@@ -12,10 +12,11 @@ from typing import Any
 from PySide6.QtCore import QAbstractTableModel, QItemSelectionModel, QModelIndex, QSettings, QSortFilterProxyModel, Signal, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QActionGroup, QColor, QDesktopServices, QFont, QKeySequence, QIcon, QPixmap, QShortcut, QTextCursor, QTextDocument
 from PySide6.QtWidgets import (
-    QComboBox, QDialog, QFileDialog, QFontDialog, QHBoxLayout, QHeaderView, QInputDialog,
-    QLabel, QListWidget, QListWidgetItem, QLineEdit, QMainWindow, QMenu, QMessageBox,
-    QPlainTextEdit, QPushButton, QSplitter, QTabWidget, QTableView, QToolButton,
-    QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
+    QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFontDialog, QFormLayout,
+    QHBoxLayout, QHeaderView, QInputDialog, QLabel, QListWidget, QListWidgetItem,
+    QLineEdit, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton, QSpinBox,
+    QSplitter, QTabWidget, QTableView, QToolButton, QTreeWidget, QTreeWidgetItem,
+    QVBoxLayout, QWidget,
 )
 
 from mysql_editor.core import (
@@ -937,6 +938,7 @@ class MainWindow(QMainWindow):
         edit_menu = self.menuBar().addMenu("&Edit")
         self._action(edit_menu, "Find…", "Ctrl+F", self.find_text)
         self._action(edit_menu, "Replace…", "Ctrl+H", self.replace_text)
+        self._action(edit_menu, "Go to Line / Column…", "Ctrl+G", self.go_to_line_column)
         edit_menu.addSeparator()
         self._action(edit_menu, "Indent selected lines", "", lambda: self._run_editor_command("indent_selected_lines"))
         self._action(edit_menu, "Outdent selected lines", "", lambda: self._run_editor_command("outdent_selected_lines"))
@@ -948,6 +950,9 @@ class MainWindow(QMainWindow):
         self._action(query_menu, "Run selection", "Ctrl+Shift+Return",
                      lambda: self.execute_current(selection_only=True))
         self._action(query_menu, "Run entire script", "Ctrl+Alt+Return", self.execute_script)
+        query_menu.addSeparator()
+        self._action(query_menu, "Previous SQL statement", "Shift+F6", lambda: self.navigate_sql_statement(-1))
+        self._action(query_menu, "Next SQL statement", "F6", lambda: self.navigate_sql_statement(1))
         self._action(query_menu, "Format SQL", "Ctrl+Shift+F", self.format_current_sql)
         self._action(query_menu, "Explain SELECT", "", self.explain_query)
         self._action(query_menu, "Refresh schema", "F5", self.refresh_schema)
@@ -1486,6 +1491,101 @@ class MainWindow(QMainWindow):
     def _current_editor(self) -> SqlEditor | None:
         editor = self.editors.currentWidget()
         return editor if isinstance(editor, SqlEditor) else None
+
+    def go_to_line_column(self) -> None:
+        """Open an accessible one-based line/column navigator for the active SQL tab."""
+        editor = self._current_editor()
+        if editor is None:
+            self.status.setText("No SQL editor is active.")
+            return
+
+        current = editor.textCursor()
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Go to Line / Column")
+        dialog.setAccessibleName("Go to line and column")
+        dialog.setMinimumWidth(340)
+
+        layout = QFormLayout(dialog)
+        line_input = QSpinBox(dialog)
+        line_input.setRange(1, max(1, editor.blockCount()))
+        line_input.setValue(current.blockNumber() + 1)
+        line_input.setKeyboardTracking(False)
+        line_input.setAccessibleName("Line number")
+        line_input.setToolTip("One-based line number in the active SQL document.")
+
+        column_input = QSpinBox(dialog)
+
+        def maximum_column(line_number: int) -> int:
+            block = editor.document().findBlockByNumber(max(0, line_number - 1))
+            if not block.isValid():
+                return 1
+            end_cursor = QTextCursor(block)
+            end_cursor.movePosition(QTextCursor.MoveOperation.EndOfBlock)
+            return max(1, end_cursor.positionInBlock() + 1)
+
+        column_input.setRange(1, maximum_column(line_input.value()))
+        column_input.setValue(min(current.positionInBlock() + 1, column_input.maximum()))
+        column_input.setKeyboardTracking(False)
+        column_input.setAccessibleName("Column number")
+        column_input.setToolTip(
+            "One-based text column. The maximum updates to match the selected line."
+        )
+
+        def update_column_range(line_number: int) -> None:
+            column_input.setMaximum(maximum_column(line_number))
+
+        line_input.valueChanged.connect(update_column_range)
+        layout.addRow("Line", line_input)
+        layout.addRow("Column", column_input)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel,
+            parent=dialog,
+        )
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addRow(buttons)
+        ok_button = buttons.button(QDialogButtonBox.StandardButton.Ok)
+        if ok_button is not None:
+            ok_button.setDefault(True)
+
+        line_input.setFocus(Qt.FocusReason.ShortcutFocusReason)
+        line_input.selectAll()
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+
+        actual = editor.set_cursor_line_column(line_input.value(), column_input.value())
+        if actual is None:
+            self.status.setText("The requested line or column is outside the active SQL document.")
+            return
+        editor.setFocus(Qt.FocusReason.ShortcutFocusReason)
+        self._update_editor_position(editor)
+        self.status.setText(f"Moved to line {actual[0]:,}, column {actual[1]:,}.")
+
+    def navigate_sql_statement(self, direction: int) -> bool:
+        """Move the active SQL editor to the adjacent parser-defined statement."""
+        editor = self._current_editor()
+        if editor is None:
+            self.status.setText("No SQL editor is active.")
+            return False
+        if direction not in (-1, 1):
+            return False
+
+        label = "next" if direction > 0 else "previous"
+        try:
+            moved = editor.navigate_statement(direction)
+        except ValueError as exc:
+            detail = sanitize_error_message(str(exc), fallback="The script has an invalid DELIMITER directive.")
+            self.status.setText(f"Cannot navigate SQL statements. {detail}")
+            return False
+
+        if not moved:
+            self.status.setText(f"There is no {label} SQL statement in this script.")
+            return False
+
+        self._update_editor_position(editor)
+        self.status.setText(f"Moved to the {label} SQL statement.")
+        return True
 
     def _current_connection_context(self) -> dict[str, str | int]:
         return build_connection_context(self.profile, self.config, self.connect_result)
