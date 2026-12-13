@@ -77,7 +77,7 @@ def normalize_dashboard_preferences(
     normalized_order = _known_keys(order, default_order)
     normalized_order.extend(key for key in default_order if key not in normalized_order)
 
-    if visible is None:
+    if visible is None or not isinstance(visible, (list, tuple)):
         normalized_visible = list(DEFAULT_DASHBOARD_PREFERENCES["visible"])
     else:
         normalized_visible = _known_keys(visible, ())
