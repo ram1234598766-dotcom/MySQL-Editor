@@ -21,7 +21,7 @@ Connection profiles can be labelled:
 
 New profiles default to **Development**. Profiles from earlier settings databases are migrated as **Unclassified**, not guessed to be Development. Review and assign an environment to every legacy profile.
 
-The selected environment appears in the connection selector, connection indicator, dashboard target, and query-tab connection identity. A query tab bound to another profile, endpoint, username, TLS mode, or environment requires the existing explicit target confirmation before execution.
+The selected environment appears in the connection selector, connection indicator, dashboard target, and query-tab connection identity. A query tab bound to another profile, endpoint, username, TLS mode, or environment requires the existing explicit target confirmation before execution. Production profiles are only allowed to connect with **Verify server identity** enabled; both the dialog and database worker enforce this policy. A supplied private CA path must exist before the driver is called, while an empty CA path allows the driver's configured trust roots to be used.
 
 ### What the production confirmation does—and does not do
 
@@ -35,7 +35,7 @@ Use multiple layers rather than relying on a desktop confirmation:
 
 1. **Separate identities by environment.** Create distinct MySQL accounts for development, staging, and production. Do not reuse a root or unrestricted administrative account for everyday SQL work.
 2. **Apply least privilege on the server.** Give routine production users read-only grants where possible. Provision write or DDL permissions only to named operators who need them. Keep emergency administration credentials separate from normal profiles.
-3. **Verify server identity.** Prefer **Verify server identity** with a trusted CA chain for production connections. Automatic TLS negotiates encryption when supported but does not verify the server identity. The worker independently rejects unknown TLS labels, invalid ports/timeouts, blank host/user values, and missing supplied CA files in strict mode. Do not disable TLS for remote production connections.
+3. **Verify server identity.** Production profiles require **Verify server identity**; the app refuses to connect them with Automatic TLS or TLS Disabled. Provide a trusted CA file when the server uses a private certificate authority, or use the system trust roots where appropriate. Automatic TLS negotiates encryption when supported but does not verify the server identity. The worker independently rejects unknown TLS labels, invalid ports/timeouts, blank host/user values, and missing supplied CA files in strict mode. Do not disable TLS for remote production connections.
 4. **Control changes outside the editor.** Require reviewed, version-controlled SQL changes, an approval process, backups, rollback plans, and a documented deployment window for production schema/data changes.
 5. **Monitor on the server.** Configure MySQL audit facilities, database activity monitoring, backups, alerting, and retention through your established infrastructure. The local query history is not a central audit record.
 6. **Protect workstation data.** Enforce Windows account protection, disk encryption, endpoint protection, patching, screen locking, and appropriate folder/backup access controls.
