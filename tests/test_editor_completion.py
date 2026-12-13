@@ -587,6 +587,56 @@ def test_qualified_completion_prefers_the_innermost_alias_when_outer_alias_colli
     assert editor.toPlainText() == source
 
 
+def test_qualified_completion_does_not_fall_back_to_outer_alias_when_inner_table_metadata_is_missing():
+    editor = SqlEditor()
+    editor.set_completion_context(
+        tables={"orders"},
+        columns_by_table={"orders": ["order_id", "order_total"]},
+        active_schema="app_db",
+    )
+    source = (
+        "SELECT * FROM orders AS o WHERE EXISTS "
+        "(SELECT 1 FROM unavailable_table AS o WHERE o.order_i)"
+    )
+    editor.setPlainText(source)
+    cursor = editor.textCursor()
+    column_prefix = "order_i"
+    cursor.setPosition(source.index(column_prefix, source.index("WHERE EXISTS")) + len(column_prefix))
+    editor.setTextCursor(cursor)
+
+    candidates = set(editor._context_completion_words())
+
+    assert "order_id" not in candidates
+    assert "order_total" not in candidates
+    assert candidates == set()
+    assert editor.toPlainText() == source
+
+
+def test_qualified_completion_keeps_duplicate_local_aliases_ambiguous_with_missing_metadata():
+    editor = SqlEditor()
+    editor.set_completion_context(
+        tables={"orders"},
+        columns_by_table={"orders": ["order_id", "order_total"]},
+        active_schema="app_db",
+    )
+    source = (
+        "SELECT * FROM orders AS o "
+        "JOIN unavailable_table AS o ON o.order_i"
+    )
+    editor.setPlainText(source)
+    cursor = editor.textCursor()
+    column_prefix = "order_i"
+    cursor.setPosition(source.index(column_prefix) + len(column_prefix))
+    editor.setTextCursor(cursor)
+
+    candidates = set(editor._context_completion_words())
+
+    assert "order_id" not in candidates
+    assert "order_total" not in candidates
+    assert candidates == set()
+    assert editor.toPlainText() == source
+
+
 def test_qualified_completion_can_resolve_a_correlated_outer_alias():
     editor = SqlEditor()
     editor.set_completion_context(

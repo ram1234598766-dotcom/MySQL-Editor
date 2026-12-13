@@ -694,11 +694,12 @@ class SqlEditor(QPlainTextEdit):
             re.IGNORECASE,
         )
 
-        # Resolve the innermost query first. A duplicate alias inside that same
-        # scope is ambiguous; a same-named alias in an outer scope must not make
-        # that local ambiguity look resolvable.
+        # Resolve the innermost query first. A local declaration shadows outer
+        # scopes even when its table metadata is not loaded. Duplicate declarations
+        # remain ambiguous rather than falling through to an outer alias.
         for statement in _completion_query_scope_texts(sql, cursor_position):
             resolved: set[tuple[str, str]] = set()
+            matching_declarations = 0
             for match in table_pattern.finditer(statement):
                 table_ref = re.sub(r"\s", "", match.group(1))
                 parts = table_ref.split(".")
@@ -708,19 +709,22 @@ class SqlEditor(QPlainTextEdit):
                     else self._completion_active_schema
                 )
                 table = parts[-1].strip("`")
-                if not self._schema_table_available(schema, table):
+                alias = match.group(2)
+                declared_qualifier = (
+                    alias
+                    if alias and alias.upper() not in reserved
+                    else table
+                )
+                if declared_qualifier.casefold() != key:
                     continue
 
-                alias = match.group(2)
-                if alias and alias.upper() not in reserved:
-                    if alias.casefold() == key:
-                        resolved.add((schema, table))
-                elif table.casefold() == key:
+                matching_declarations += 1
+                if self._schema_table_available(schema, table):
                     resolved.add((schema, table))
 
-            if len(resolved) == 1:
-                return next(iter(resolved))
-            if len(resolved) > 1:
+            if matching_declarations:
+                if matching_declarations == 1 and len(resolved) == 1:
+                    return next(iter(resolved))
                 return None
 
         active_schema = self._completion_active_schema
