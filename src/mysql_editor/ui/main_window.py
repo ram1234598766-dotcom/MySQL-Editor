@@ -1616,6 +1616,7 @@ class MainWindow(QMainWindow):
             "rows_fetched": self._result_fetched_row_count,
             "last_duration_ms": self._last_duration,
             "query_running": self._query_running,
+            "cell_edit_pending": self._cell_edit_pending,
         })
 
     def _handle_dashboard_action(self, action: str) -> None:
@@ -1637,10 +1638,20 @@ class MainWindow(QMainWindow):
         elif action == "format_current":
             self._navigate("SQL Editor")
             self.format_current_sql()
-        elif action == "commit":
-            self._dispatch("commit", {})
-        elif action == "rollback":
-            self._dispatch("rollback", {})
+        elif action in {"commit", "rollback"}:
+            if not self._connection_available:
+                self.status.setText("Transaction action unavailable · reconnect to MySQL first.")
+                return
+            if self._query_running or self._cell_edit_pending:
+                self.status.setText(
+                    "Transaction action paused · wait for the active query or cell update to finish."
+                )
+                return
+            if not self._transaction_open:
+                self.status.setText("No open transaction to commit or roll back.")
+                self._refresh_dashboard()
+                return
+            self._dispatch(action, {})
 
     def _focus_dashboard_result(self, index: int) -> None:
         """Switch to an existing result set without rerunning its SQL."""
