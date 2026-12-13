@@ -27,7 +27,7 @@ The selected environment appears in the connection selector, connection indicato
 
 For Production and Unclassified profiles, the client evaluates every statement using its local SQL risk advisory. When it labels a statement medium or high risk, MySQL Editor shows the profile, server, schema, statement number, risk category, and explanation before submission. Cancelling prevents that submission. Statements classified as low risk by the heuristic do not trigger this additional confirmation. That label is not proof that a statement has no side effects; the advisory is intentionally described as a heuristic, not a complete MySQL semantic analysis.
 
-This is a **client-side interaction safeguard**, not an authorization system. SQL classification is heuristic and cannot prove that a statement is harmless. It may miss an operation or flag a statement that an organization considers safe. Users can alter or replace client software, and another SQL client can bypass the prompt. The database server's authentication, grants, roles, network policy, and audit configuration remain authoritative.
+This is a **client-side interaction safeguard**, not an authorization system. The advisory also flags selected server-control and table-maintenance operations, but its coverage is not exhaustive. SQL classification is heuristic and cannot prove that a statement is harmless. It may miss an operation or flag a statement that an organization considers safe. Users can alter or replace client software, and another SQL client can bypass the prompt. The database server's authentication, grants, roles, network policy, and audit configuration remain authoritative.
 
 ## Recommended organization controls
 
@@ -35,7 +35,7 @@ Use multiple layers rather than relying on a desktop confirmation:
 
 1. **Separate identities by environment.** Create distinct MySQL accounts for development, staging, and production. Do not reuse a root or unrestricted administrative account for everyday SQL work.
 2. **Apply least privilege on the server.** Give routine production users read-only grants where possible. Provision write or DDL permissions only to named operators who need them. Keep emergency administration credentials separate from normal profiles.
-3. **Verify server identity.** Prefer **Verify server identity** with a trusted CA chain for production connections. Automatic TLS negotiates encryption when supported but does not verify the server identity. Do not disable TLS for remote production connections.
+3. **Verify server identity.** Prefer **Verify server identity** with a trusted CA chain for production connections. Automatic TLS negotiates encryption when supported but does not verify the server identity. The worker independently rejects unknown TLS labels, invalid ports/timeouts, blank host/user values, and missing supplied CA files in strict mode. Do not disable TLS for remote production connections.
 4. **Control changes outside the editor.** Require reviewed, version-controlled SQL changes, an approval process, backups, rollback plans, and a documented deployment window for production schema/data changes.
 5. **Monitor on the server.** Configure MySQL audit facilities, database activity monitoring, backups, alerting, and retention through your established infrastructure. The local query history is not a central audit record.
 6. **Protect workstation data.** Enforce Windows account protection, disk encryption, endpoint protection, patching, screen locking, and appropriate folder/backup access controls.
