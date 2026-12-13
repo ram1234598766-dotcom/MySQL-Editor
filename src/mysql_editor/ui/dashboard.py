@@ -239,7 +239,7 @@ class DashboardWidget(QWidget):
             ("max_used_connections", "PEAK CONNECTIONS"),
             ("slow_queries", "SLOW QUERIES"),
             ("questions", "QUESTIONS"),
-            ("connections", "TOTAL CONNECTIONS"),
+            ("connections", "CONNECTION ATTEMPTS"),
             ("bytes_received", "BYTES RECEIVED"),
             ("bytes_sent", "BYTES SENT"),
             ("aborted_connects", "ABORTED CONNECTS"),
@@ -657,11 +657,21 @@ class DashboardWidget(QWidget):
             self.workspace_values[key].setText(value)
 
         transaction_open = bool(snapshot.get("transaction_open"))
-        self.workspace_values["transaction"].setText(
-            "Open · Commit or Rollback available" if transaction_open else "No open transaction"
+        transaction_action_enabled = (
+            transaction_open
+            and snapshot.get("connection_state") == "Connected"
+            and not snapshot.get("query_running")
+            and not snapshot.get("cell_edit_pending")
         )
+        if not transaction_open:
+            transaction_label = "No open transaction"
+        elif transaction_action_enabled:
+            transaction_label = "Open · Commit or Rollback available"
+        else:
+            transaction_label = "Open · waiting for active operation to finish"
+        self.workspace_values["transaction"].setText(transaction_label)
         for key in ("commit", "rollback"):
-            self.action_buttons[key].setEnabled(transaction_open)
+            self.action_buttons[key].setEnabled(transaction_action_enabled)
 
         self.results_list.clear()
         results = snapshot.get("results", [])
