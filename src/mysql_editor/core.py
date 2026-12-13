@@ -464,6 +464,19 @@ def _classify_statement_core_heuristic(sql: str) -> tuple[str, str]:
             "SET ROLE, PASSWORD, or SQL_LOG_BIN changes session authorization, "
             "account credentials, or binary logging."
         )
+    if command == "SELECT" and re.search(r"\\bINTO\\s+(?:OUTFILE|DUMPFILE)\\b", body):
+        return "high", (
+            "SELECT INTO OUTFILE/DUMPFILE writes query results to the MySQL server filesystem "
+            "and requires explicit security review."
+        )
+    if command == "SELECT" and (
+        re.search(r"\\bFOR\\s+(?:UPDATE|SHARE)\\b", body)
+        or re.search(r"\\bLOCK\\s+IN\\s+SHARE\\s+MODE\\b", body)
+    ):
+        return "medium", (
+            "This SELECT acquires row or table locks and may block concurrent transactions."
+        )
+
     if command in {"UPDATE", "DELETE"} and not _has_top_level_keyword(
         masked, "WHERE", command_start
     ):
