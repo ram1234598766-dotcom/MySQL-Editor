@@ -971,7 +971,7 @@ def test_dashboard_customization_is_restored_from_local_settings(tmp_path, monke
     settings = SettingsStub()
     saved_order = [
         "connection", "quick_actions", "overview", "server_metrics", "workspace_context",
-        "open_tabs", "recent_history", "saved_queries", "starter_queries",
+        "results", "open_tabs", "recent_history", "saved_queries", "starter_queries",
     ]
     saved_visible = ["overview", "open_tabs", "quick_actions"]
     settings.values.update({
