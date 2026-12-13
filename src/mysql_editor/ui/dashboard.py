@@ -519,6 +519,13 @@ class DashboardWidget(QWidget):
             "density": self._preferences["density"],
         }
 
+    def set_metrics_pending(self) -> None:
+        """Clear counters from a previous session while the next sample is pending."""
+        for label in self.server_values.values():
+            label.setText("Waiting for server sample")
+        self.metrics_status.setText("Waiting for live MySQL status counters…")
+        self.metrics_status.setToolTip(self.metrics_status.text())
+
     def update_server_metrics(
         self,
         metrics: object = None,
