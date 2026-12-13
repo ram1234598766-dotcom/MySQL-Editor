@@ -481,7 +481,8 @@ class SqlEditor(QPlainTextEdit):
             "lines, Ctrl+Shift+D to duplicate lines, Tab/Shift+Tab to indent or outdent selected "
             "lines, Ctrl+G to go to a line/column, F6/Shift+F6 to navigate SQL statements, "
             "and Ctrl+F2/F2/Shift+F2 to manage bookmarks. Click the line-number gutter to toggle "
-            "a bookmark. Enter preserves indentation; matching brackets are highlighted."
+            "a bookmark; Ctrl+Shift+E selects the current SQL statement. Enter preserves "
+            "indentation; matching brackets are highlighted."
         )
         self.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
         font = QFont("Cascadia Code")
@@ -586,6 +587,43 @@ class SqlEditor(QPlainTextEdit):
         self.ensureCursorVisible()
         self.highlight_current_line()
         return target_line, actual_column
+
+    def select_current_statement(self) -> bool:
+        """Select the complete parser-defined statement under the caret.
+
+        Leading/trailing whitespace and the statement delimiter are excluded.
+        MySQL client DELIMITER directives are interpreted by the same boundary
+        scanner used for execution; malformed scripts raise ScriptParseError.
+        """
+        source = self.toPlainText()
+        spans = list(iter_statement_spans(source))
+        if not spans:
+            return False
+
+        position = _python_index_from_utf16(source, self.textCursor().position())
+        active = next(
+            (span for span in spans if span.start <= position <= span.end),
+            None,
+        )
+        if active is None:
+            active = next((span for span in spans if span.start > position), None)
+        if active is None:
+            active = next(
+                (span for span in reversed(spans) if span.start + len(span.sql) < position),
+                None,
+            )
+        if active is None:
+            return False
+
+        start = _qt_position_from_python_index(source, active.start)
+        end = _qt_position_from_python_index(source, active.start + len(active.sql))
+        cursor = QTextCursor(self.document())
+        cursor.setPosition(start)
+        cursor.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
+        self.setTextCursor(cursor)
+        self.ensureCursorVisible()
+        self.highlight_current_line()
+        return True
 
     def navigate_statement(self, direction: int) -> bool:
         """Move to the adjacent SQL statement using the MySQL script delimiter scanner.

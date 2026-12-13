@@ -1679,3 +1679,94 @@ def test_editor_keyboard_help_documents_bookmark_controls():
     finally:
         editor.deleteLater()
         _APP.processEvents()
+
+
+def test_select_current_statement_uses_mysql_boundaries_and_excludes_delimiter():
+    editor = SqlEditor()
+    source = "SELECT '😀;';  \nSELECT 2;\nSELECT 3;"
+    try:
+        editor.setPlainText(source)
+        position = source.index("2")
+        cursor = editor.textCursor()
+        cursor.setPosition(len(source[:position].encode("utf-16-le")) // 2)
+        editor.setTextCursor(cursor)
+
+        assert editor.select_current_statement()
+        assert editor.textCursor().hasSelection()
+        assert editor.textCursor().selectedText() == "SELECT 2"
+        assert editor.toPlainText() == source
+    finally:
+        editor.deleteLater()
+        _APP.processEvents()
+
+
+def test_select_current_statement_chooses_next_statement_when_caret_is_between_statements():
+    editor = SqlEditor()
+    source = "SELECT 1;   \n\n  SELECT 2;"
+    try:
+        editor.setPlainText(source)
+        cursor = editor.textCursor()
+        cursor.setPosition(source.index("   ") + 2)
+        editor.setTextCursor(cursor)
+
+        assert editor.select_current_statement()
+        assert editor.textCursor().selectedText() == "SELECT 2"
+    finally:
+        editor.deleteLater()
+        _APP.processEvents()
+
+
+def test_select_current_statement_keeps_custom_delimiter_stored_program_intact():
+    editor = SqlEditor()
+    source = (
+        "DELIMITER $$\n"
+        "CREATE PROCEDURE demo() BEGIN SELECT 1; SELECT 2; END$$\n"
+        "DELIMITER ;\n"
+        "SELECT 3;"
+    )
+    expected = "CREATE PROCEDURE demo() BEGIN SELECT 1; SELECT 2; END"
+    try:
+        editor.setPlainText(source)
+        position = source.index("SELECT 2") + 3
+        cursor = editor.textCursor()
+        cursor.setPosition(len(source[:position].encode("utf-16-le")) // 2)
+        editor.setTextCursor(cursor)
+
+        assert editor.select_current_statement()
+        assert editor.textCursor().selectedText().replace("\u2029", "\n") == expected
+        assert editor.toPlainText() == source
+    finally:
+        editor.deleteLater()
+        _APP.processEvents()
+
+
+def test_select_current_statement_rejects_malformed_delimiter_without_changing_selection():
+    editor = SqlEditor()
+    source = "DELIMITER\nSELECT 1;"
+    try:
+        editor.setPlainText(source)
+        cursor = editor.textCursor()
+        cursor.setPosition(0)
+        cursor.setPosition(4, QTextCursor.MoveMode.KeepAnchor)
+        editor.setTextCursor(cursor)
+        original = (editor.textCursor().anchor(), editor.textCursor().position())
+
+        with pytest.raises(ScriptParseError):
+            editor.select_current_statement()
+
+        assert (editor.textCursor().anchor(), editor.textCursor().position()) == original
+        assert editor.toPlainText() == source
+    finally:
+        editor.deleteLater()
+        _APP.processEvents()
+
+
+def test_select_current_statement_returns_false_for_empty_or_whitespace_only_documents():
+    editor = SqlEditor()
+    try:
+        editor.setPlainText(" \n\t\n")
+        assert not editor.select_current_statement()
+        assert not editor.textCursor().hasSelection()
+    finally:
+        editor.deleteLater()
+        _APP.processEvents()
