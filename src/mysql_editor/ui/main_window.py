@@ -2670,6 +2670,17 @@ class MainWindow(QMainWindow):
                         "SQL not submitted · environment write confirmation was cancelled."
                     )
                     return
+                if environment == "Production":
+                    confirmation, accepted = QInputDialog.getText(
+                        self,
+                        "Final production confirmation",
+                        f"Type PRODUCTION to submit SQL to {host}:{port}.",
+                    )
+                    if not accepted or confirmation.strip() != "PRODUCTION":
+                        self.status.setText(
+                            "SQL not submitted · the Production confirmation phrase did not match."
+                        )
+                        return
         else:
             high = [
                 (number, explanation)
