@@ -212,3 +212,31 @@ def test_unlock_dialog_controls_have_accessible_names_and_keyboard_order(tmp_pat
     finally:
         dialog.close()
         repository.close()
+
+
+
+def test_connection_dialog_requires_identity_verified_tls_for_production(
+    dialog_context, monkeypatch,
+):
+    dialog, _repository, _credentials = dialog_context
+    warnings = []
+    monkeypatch.setattr(
+        QMessageBox,
+        "warning",
+        lambda *args, **kwargs: warnings.append(args),
+    )
+    dialog.environment.setCurrentText("Production")
+    dialog.tls.setCurrentText("Automatic TLS")
+
+    assert dialog._validate() is None
+    assert len(warnings) == 1
+    assert warnings[0][1] == "Production TLS policy"
+
+    dialog.tls.setCurrentText("Verify server identity")
+    warnings.clear()
+    config = dialog._validate()
+
+    assert warnings == []
+    assert config is not None
+    assert config["environment"] == "Production"
+    assert config["tls_mode"] == "Verify server identity"
