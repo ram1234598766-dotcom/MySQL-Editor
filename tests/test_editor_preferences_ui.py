@@ -1142,3 +1142,45 @@ def test_dashboard_commit_is_not_queued_twice_while_first_action_is_pending(tmp_
         window.close()
         repository.close()
         _APP.processEvents()
+
+
+
+def test_dashboard_explain_query_updates_live_query_duration(tmp_path, monkeypatch):
+    settings = SettingsStub()
+    monkeypatch.setattr("mysql_editor.ui.main_window.QSettings", lambda: settings)
+    repository = LocalRepository(tmp_path / "dashboard-explain-duration.sqlite3")
+    worker = StubWorker()
+    window = MainWindow(
+        worker,
+        repository,
+        object(),
+        {"id": "profile-explain", "name": "Development", "host": "localhost", "port": 3306, "username": "reader"},
+        {"host": "localhost", "port": 3306, "username": "reader", "default_schema": "app_db", "tls_mode": "Automatic TLS"},
+        {"database": "app_db", "server_version": "8.4.3"},
+    )
+    try:
+        monkeypatch.setattr(window, "_handle_explain_plan_completed", lambda *_args: None)
+        window._query_running = True
+        window._jobs["explain-job"] = (
+            "query",
+            {
+                "explain_plan": True,
+                "explained_sql": "SELECT 1;",
+                "sql": "SELECT 1;",
+                "profile_name": "Development",
+            },
+        )
+        window._task_sequences["explain-job"] = 99
+        window._on_worker_completed(
+            "explain-job",
+            "query",
+            {"ok": True, "duration_ms": 57, "transaction_open": False},
+        )
+
+        assert window._last_duration == 57
+        assert window.dashboard.connection_values["last_query"].text() == "57 ms"
+        assert not window._query_running
+    finally:
+        window.close()
+        repository.close()
+        _APP.processEvents()
