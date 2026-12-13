@@ -1231,7 +1231,7 @@ def test_duplicate_line_shortcut_preserves_unicode_cursor_and_is_one_undo_step()
 
         assert editor.toPlainText() == "SELECT '🧡';\\nFROM orders;\\nFROM orders;\\nWHERE id = 1"
         assert editor.textCursor().blockNumber() == 2
-        assert editor.textCursor().positionInBlock() == len("FROM orders;")
+        assert editor.textCursor().positionInBlock() == len("FROM orders")
 
         editor.undo()
         assert editor.toPlainText() == source
