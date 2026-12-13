@@ -5,8 +5,8 @@ import os
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QObject, Signal
-from PySide6.QtWidgets import QApplication
+from PySide6.QtCore import QObject, Signal, Qt
+from PySide6.QtWidgets import QApplication, QTreeWidgetItem
 
 from mysql_editor.storage import LocalRepository
 from mysql_editor.ui import main_window as main_window_module
@@ -238,3 +238,116 @@ def test_schema_inspection_is_not_queued_while_a_query_is_active(tmp_path):
         window._query_running = False
         window.close()
         repository.close()
+
+def test_schema_tree_filter_matches_loaded_table_and_view_names_case_insensitively(tmp_path):
+    window, repository, _worker = _make_window(tmp_path)
+    result = {
+        "ok": True,
+        "schema": "analytics",
+        "databases": ["analytics", "archive"],
+        "objects": [
+            {"name": "orders", "type": "BASE TABLE"},
+            {"name": "order_summary", "type": "VIEW"},
+            {"name": "customers", "type": "BASE TABLE"},
+        ],
+        "columns_by_table": {},
+    }
+    try:
+        window._fill_schema_tree(result)
+        analytics = window.schema_tree.topLevelItem(0)
+        archive = window.schema_tree.topLevelItem(1)
+
+        assert analytics is not None and archive is not None
+        assert not analytics.isHidden()
+        assert not archive.isHidden()
+
+        window.schema_filter.setText("ORDERS")
+
+        assert not analytics.isHidden()
+        assert analytics.child(0).isHidden() is False
+        assert analytics.child(1).isHidden() is True
+        assert analytics.child(2).isHidden() is True
+        assert archive.isHidden()
+        assert "1 matching loaded object" in window.schema_filter_status.text()
+
+        window.schema_filter.setText("view")
+
+        assert not analytics.isHidden()
+        assert analytics.child(0).isHidden()
+        assert not analytics.child(1).isHidden()
+        assert analytics.child(2).isHidden()
+        assert archive.isHidden()
+
+        window.schema_filter.clear()
+
+        assert not analytics.isHidden()
+        assert all(not analytics.child(index).isHidden() for index in range(analytics.childCount()))
+        assert not archive.isHidden()
+        assert "loaded schema(s)" in window.schema_filter_status.text()
+    finally:
+        window.close()
+        repository.close()
+        _APP.processEvents()
+
+
+def test_schema_tree_filter_keeps_schema_visible_when_only_a_loaded_child_matches(tmp_path):
+    window, repository, _worker = _make_window(tmp_path)
+    try:
+        window._fill_schema_tree({
+            "ok": True,
+            "schema": "analytics",
+            "databases": ["analytics", "archive"],
+            "objects": [{"name": "orders", "type": "BASE TABLE"}],
+            "columns_by_table": {},
+        })
+        archive = window.schema_tree.topLevelItem(1)
+        archive_data = archive.data(0, Qt.ItemDataRole.UserRole) or {}
+        archive_data["metadata_loaded"] = True
+        archive.setData(0, Qt.ItemDataRole.UserRole, archive_data)
+        archive_child = QTreeWidgetItem(["▤  audit_events"])
+        archive_child.setData(0, Qt.ItemDataRole.UserRole, {
+            "kind": "table", "schema": "archive",
+            "table": "audit_events", "object_type": "BASE TABLE",
+        })
+        archive.addChild(archive_child)
+
+        window.schema_filter.setText("audit_events")
+
+        assert archive.isHidden() is False
+        assert archive.isExpanded()
+        assert archive_child.isHidden() is False
+        assert window.schema_tree.topLevelItem(0).isHidden()
+        assert "1 matching loaded object" in window.schema_filter_status.text()
+    finally:
+        window.close()
+        repository.close()
+        _APP.processEvents()
+
+
+def test_schema_tree_filter_can_match_database_without_loading_its_objects(tmp_path):
+    window, repository, worker = _make_window(tmp_path)
+    try:
+        window._fill_schema_tree({
+            "ok": True,
+            "schema": "analytics",
+            "databases": ["analytics", "archive"],
+            "objects": [],
+            "columns_by_table": {},
+        })
+        analytics = window.schema_tree.topLevelItem(0)
+        archive = window.schema_tree.topLevelItem(1)
+        before = len(worker.submissions)
+
+        window.schema_filter.setText("ARCHIVE")
+
+        assert analytics.isHidden()
+        assert archive.isHidden() is False
+        assert archive.childCount() == 1
+        assert archive.child(0).data(0, Qt.ItemDataRole.UserRole)["kind"] == "schema_placeholder"
+        assert len(worker.submissions) == before
+        assert "1 matching database" in window.schema_filter_status.text()
+    finally:
+        window.close()
+        repository.close()
+        _APP.processEvents()
+
