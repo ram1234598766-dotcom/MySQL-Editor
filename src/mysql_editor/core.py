@@ -316,7 +316,7 @@ _TOP_LEVEL_COMMANDS = frozenset({
     "SELECT", "INSERT", "UPDATE", "DELETE", "REPLACE", "CREATE", "ALTER", "DROP",
     "TRUNCATE", "GRANT", "REVOKE", "SET", "CALL", "LOAD", "RENAME", "ANALYZE",
     "OPTIMIZE", "REPAIR", "FLUSH", "RESET", "SHUTDOWN", "INSTALL", "UNINSTALL",
-    "PURGE", "KILL", "LOCK", "UNLOCK", "CHANGE", "START", "STOP",
+    "PURGE", "KILL", "LOCK", "UNLOCK", "CHANGE", "START", "STOP", "CLONE",
 })
 
 
@@ -419,7 +419,7 @@ def _classify_statement_core_heuristic(sql: str) -> tuple[str, str]:
     if command in {
         "DROP", "TRUNCATE", "ALTER", "GRANT", "REVOKE", "RENAME", "FLUSH",
         "RESET", "SHUTDOWN", "INSTALL", "UNINSTALL", "PURGE", "KILL", "LOCK",
-        "UNLOCK", "CHANGE",
+        "UNLOCK", "CHANGE", "CLONE",
     }:
         return "high", f"{command} can change database, security, session, or server state."
     if command in {"ANALYZE", "OPTIMIZE", "REPAIR"} and re.match(
@@ -430,7 +430,7 @@ def _classify_statement_core_heuristic(sql: str) -> tuple[str, str]:
             "or hold significant table locks."
         )
     if command in {"START", "STOP"} and re.match(
-        rf"{command}\s+(?:REPLICA|SLAVE)\b", body
+        rf"{command}\s+(?:REPLICA|SLAVE|GROUP_REPLICATION)\b", body
     ):
         return "high", f"{command} REPLICA/SLAVE changes replication state."
     if command == "CREATE" and re.match(
@@ -438,7 +438,7 @@ def _classify_statement_core_heuristic(sql: str) -> tuple[str, str]:
     ):
         return "high", "CREATE USER or CREATE ROLE changes database access."
     if command == "SET" and re.match(
-        r"SET\s+(?:GLOBAL\b|PERSIST(?:_ONLY)?\b|@@GLOBAL\b)", body
+        r"SET\s+(?:GLOBAL\b|PERSIST(?:_ONLY)?\b|@@(?:GLOBAL|PERSIST(?:_ONLY)?)\b)", body
     ):
         return "high", "SET GLOBAL/PERSIST changes server-wide configuration."
     if command in {"UPDATE", "DELETE"} and not _has_top_level_keyword(
