@@ -24,7 +24,10 @@ from mysql_editor.core import (
     redact_sql_secrets, sanitize_error_message, split_sql_statements,
 )
 from mysql_editor.database import DatabaseWorker, RESULT_PAGE_ROWS
-from mysql_editor.storage import ConnectionProfile, CredentialStore, LocalRepository, app_data_dir
+from mysql_editor.storage import (
+    ConnectionProfile, CredentialStore, LocalRepository, app_data_dir,
+    normalize_profile_environment,
+)
 from mysql_editor.ui.animations import fade_in
 from mysql_editor.ui.connection_context import (
     build_connection_context, connection_context_label, connection_context_matches,
@@ -396,8 +399,13 @@ class MainWindow(QMainWindow):
         self.worker = worker
         self.repository = repository
         self.credentials = credentials
-        self.profile = profile
-        self.config = config
+        self.profile = dict(profile)
+        self.config = dict(config)
+        active_environment = normalize_profile_environment(
+            self.profile.get("environment") or self.config.get("environment")
+        )
+        self.profile["environment"] = active_environment
+        self.config["environment"] = active_environment
         self.connect_result = connect_result
         self._transaction_open = bool(connect_result.get("transaction_open", False))
         self._transaction_action_pending = False
@@ -1570,6 +1578,7 @@ class MainWindow(QMainWindow):
         host = str(self.config.get("host", "MySQL") or "MySQL")
         port = self.config.get("port", 3306)
         profile_name = str(self.profile.get("name", "Connection") or "Connection")
+        environment = normalize_profile_environment(self.profile.get("environment"))
         schema = (
             self._active_schema_name
             or self.connect_result.get("database")
@@ -1597,7 +1606,7 @@ class MainWindow(QMainWindow):
         saved_entries = list(self._dashboard_saved_query_entries)
         dashboard.update_snapshot({
             "connection_state": "Connected" if self._connection_available else "Disconnected",
-            "connection_target": f"{profile_name} · {host}:{port}",
+            "connection_target": f"{environment.upper()} · {profile_name} · {host}:{port}",
             "schema": str(schema),
             "server_version": str(self.connect_result.get("server_version", "MySQL")),
             "tls_mode": str(self.config.get("tls_mode", "Automatic TLS")),
@@ -2605,35 +2614,91 @@ class MainWindow(QMainWindow):
         editor = self._current_editor()
         if editor is None or not self._confirm_query_target(editor):
             return
-        if len(statements) == 1:
-            risk, explanation = classify_statement(statements[0])
-            if risk == "high":
+        environment = normalize_profile_environment(
+            self.profile.get("environment") or self.config.get("environment")
+        )
+        risks = [
+            (number, *classify_statement(statement))
+            for number, statement in enumerate(statements, start=1)
+        ]
+        if environment in {"Production", "Unclassified"}:
+            guarded = [
+                (number, risk, explanation)
+                for number, risk, explanation in risks
+                if risk in {"medium", "high"}
+            ]
+            if guarded:
+                reasons = "\\n".join(
+                    f"Statement {number} · {risk.upper()}: {explanation}"
+                    for number, risk, explanation in guarded[:8]
+                )
+                if len(guarded) > 8:
+                    reasons += f"\\n…and {len(guarded) - 8} additional potentially mutating statement(s)."
+                profile_name = str(self.profile.get("name") or "Connection")
+                host = str(self.config.get("host") or "MySQL")
+                port = int(self.config.get("port", 3306) or 3306)
+                schema = str(
+                    self._active_schema_name or self.config.get("default_schema") or "(no schema)"
+                )
+                if environment == "Production":
+                    title = "Production SQL confirmation"
+                    intro = (
+                        "This connection is labelled PRODUCTION. The local SQL advisory detected "
+                        "potentially mutating statement(s)."
+                    )
+                else:
+                    title = "Unclassified connection confirmation"
+                    intro = (
+                        "This connection is still UNCLASSIFIED. Review the server identity before "
+                        "running potentially mutating SQL."
+                    )
                 answer = QMessageBox.warning(
-                    self, "High-impact SQL",
-                    explanation + "\n\nConfirm you have reviewed this statement and its scope.",
+                    self,
+                    title,
+                    f"{intro}\\n\\n"
+                    f"Profile: {profile_name} ({environment})\\n"
+                    f"Server: {host}:{port}\\n"
+                    f"Schema: {schema}\\n\\n"
+                    f"{reasons}\\n\\n"
+                    "This is a client-side safeguard, not an authorization boundary. "
+                    "Use least-privilege MySQL accounts and server-side grants.",
                     QMessageBox.StandardButton.Cancel | QMessageBox.StandardButton.Yes,
                     QMessageBox.StandardButton.Cancel,
                 )
                 if answer != QMessageBox.StandardButton.Yes:
+                    self.status.setText(
+                        "SQL not submitted · environment write confirmation was cancelled."
+                    )
                     return
         else:
-            high: list[tuple[int, str]] = []
-            for statement_number, statement in enumerate(statements, start=1):
-                risk, explanation = classify_statement(statement)
-                if risk == "high":
-                    high.append((statement_number, explanation))
+            high = [
+                (number, explanation)
+                for number, risk, explanation in risks
+                if risk == "high"
+            ]
             if high:
-                reasons = "\n".join(
+                reasons = "\\n".join(
                     f"Statement {number}: {explanation}"
                     for number, explanation in high
                 )
+                if len(statements) == 1:
+                    title = "High-impact SQL"
+                    detail = (
+                        reasons
+                        + "\\n\\nConfirm you have reviewed this statement and its scope."
+                    )
+                else:
+                    title = "High-impact SQL script"
+                    detail = (
+                        f"The script contains {len(high)} high-impact statement(s).\\n\\n"
+                        f"{reasons}\\n\\n"
+                        "Review the full script and its scope before continuing. "
+                        "This advisory is a safeguard, not a substitute for MySQL privileges."
+                    )
                 answer = QMessageBox.warning(
                     self,
-                    "High-impact SQL script",
-                    f"The script contains {len(high)} high-impact statement(s).\n\n"
-                    f"{reasons}\n\n"
-                    "Review the full script and its scope before continuing. "
-                    "This advisory is a safeguard, not a substitute for MySQL privileges.",
+                    title,
+                    detail,
                     QMessageBox.StandardButton.Cancel | QMessageBox.StandardButton.Yes,
                     QMessageBox.StandardButton.Cancel,
                 )
@@ -5943,7 +6008,10 @@ class MainWindow(QMainWindow):
         hint = "MySQL session lost. Reconnect before running more SQL."
         detail = sanitize_error_message(error_message, fallback="")
         details = f"{hint}" + (f" Details: {detail}" if detail else "")
-        self.connection_badge.setText(f"●  {profile_name} · {host} · Connection lost")
+        environment = normalize_profile_environment(self.profile.get("environment"))
+        self.connection_badge.setText(
+            f"●  {profile_name} · {environment.upper()} · {host} · Connection lost"
+        )
         self.connection_badge.setToolTip(details)
         self.connection_badge.setAccessibleName("MySQL connection lost")
         self.connection_badge.setAccessibleDescription(details)
@@ -5968,12 +6036,16 @@ class MainWindow(QMainWindow):
         host = self.config.get("host", "MySQL")
         schema = self.connect_result.get("database") or self.config.get("default_schema") or "(no default schema)"
         profile_name = str(self.profile.get("name", "Connection") or "Connection")
-        self.connection_badge.setText(f"●  {profile_name} · {host} · Connected")
+        environment = normalize_profile_environment(self.profile.get("environment"))
+        self.connection_badge.setText(
+            f"●  {profile_name} · {environment.upper()} · {host} · Connected"
+        )
         self.connection_badge.setAccessibleName("Active MySQL connection status")
         self._set_connection_badge_state("connected")
         details = (
-            f"{host}:{self.config.get('port', 3306)} · {self.config.get('username', '')} · "
-            f"Database: {schema} · Server: {self.connect_result.get('server_version', 'MySQL')} · "
+            f"Environment: {environment} · {host}:{self.config.get('port', 3306)} · "
+            f"{self.config.get('username', '')} · Database: {schema} · "
+            f"Server: {self.connect_result.get('server_version', 'MySQL')} · "
             f"TLS: {self.config.get('tls_mode', 'Automatic TLS')}"
         )
         self.connection_details.setText(
@@ -5990,9 +6062,11 @@ class MainWindow(QMainWindow):
     def show_safety_info(self):
         QMessageBox.information(
             self, "SQL execution and safety",
-            "High-impact SQL receives a confirmation prompt, but the prompt is advisory only. "
-            "Use least-privilege MySQL accounts and server-side grants for access control. "
-            "Transactions are manual: use Commit or Rollback. Some MySQL DDL statements commit implicitly.",
+            "High-impact SQL receives a confirmation prompt. Production and Unclassified profiles "
+            "also require confirmation for statements the local advisory identifies as potentially "
+            "mutating. Environment labels and SQL classification are local safeguards, not access "
+            "controls; use least-privilege MySQL accounts and server-side grants. Transactions are "
+            "manual: use Commit or Rollback. Some MySQL DDL statements commit implicitly.",
         )
 
     def show_about(self):
