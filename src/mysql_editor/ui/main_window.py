@@ -3741,6 +3741,7 @@ class MainWindow(QMainWindow):
         else:
             self._set_result_message(result_summary_message(item, len(rows), source_total))
         self._set_result_controls()
+        self._refresh_dashboard()
 
     def _on_worker_completed(self, job_id: str, action: str, result: dict):
         # Retain the submission order after the worker finishes. Qt signals can be
@@ -4425,6 +4426,7 @@ class MainWindow(QMainWindow):
                     "Could not disconnect from MySQL. " + (detail or "The session may still be active.")
                 )
             self._sync_connection_controls()
+            self._refresh_dashboard()
             return
         if action in {"commit", "rollback"}:
             if result.get("ok"):
@@ -4553,6 +4555,7 @@ class MainWindow(QMainWindow):
             self.query_meta.setText("Query failed")
             self._set_result_message(error)
             self.status.setText(error)
+        self._refresh_dashboard()
 
     def _show_export_notification(self, result: dict, *, update_status: bool = True) -> None:
         """Show persistent, non-modal feedback without interrupting query work."""
@@ -5781,6 +5784,7 @@ class MainWindow(QMainWindow):
         self._connection_available = False
         self.status.setText(hint)
         self._sync_connection_controls()
+        self._refresh_dashboard()
 
     def _update_connection_status(self):
         self._connection_available = True
