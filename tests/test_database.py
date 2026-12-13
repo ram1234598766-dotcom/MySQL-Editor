@@ -3085,7 +3085,6 @@ def test_compare_schemas_stops_when_schema_exceeds_object_limit():
 
 def test_compare_schemas_rejects_empty_create_definition_as_incomplete_metadata():
     worker = DatabaseWorker()
-    q = chr(96)
 
     class Cursor:
         def __init__(self):
