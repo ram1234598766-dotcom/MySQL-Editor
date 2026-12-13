@@ -813,6 +813,7 @@ class MainWindow(QMainWindow):
         center_layout.addWidget(self.editor_results_split, 1)
 
         self.dashboard = DashboardWidget(self)
+        self.dashboard.apply_preferences(self._dashboard_preferences)
         self.dashboard.action_requested.connect(self._handle_dashboard_action)
         self.dashboard.template_requested.connect(self._use_dashboard_template)
         self.dashboard.tab_requested.connect(self._focus_dashboard_tab)
