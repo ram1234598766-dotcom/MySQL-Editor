@@ -937,6 +937,12 @@ class MainWindow(QMainWindow):
         edit_menu = self.menuBar().addMenu("&Edit")
         self._action(edit_menu, "Find…", "Ctrl+F", self.find_text)
         self._action(edit_menu, "Replace…", "Ctrl+H", self.replace_text)
+        edit_menu.addSeparator()
+        self._action(edit_menu, "Indent selected lines", "", lambda: self._run_editor_command("indent_selected_lines"))
+        self._action(edit_menu, "Outdent selected lines", "", lambda: self._run_editor_command("outdent_selected_lines"))
+        self._action(edit_menu, "Duplicate line or selection", "", lambda: self._run_editor_command("duplicate_lines"))
+        self._action(edit_menu, "Move line or selection up", "", lambda: self._run_editor_command("move_lines", -1))
+        self._action(edit_menu, "Move line or selection down", "", lambda: self._run_editor_command("move_lines", 1))
         query_menu = self.menuBar().addMenu("&Query")
         self._action(query_menu, "Run current statement", "Ctrl+Return", self.execute_current)
         self._action(query_menu, "Run selection", "Ctrl+Shift+Return",
@@ -1690,6 +1696,20 @@ class MainWindow(QMainWindow):
         self.editors.setCurrentWidget(keep_editor)
         if hasattr(self, "status"):
             self.status.setText(f"Closed {len(to_close)} other query tab(s).")
+
+    def _run_editor_command(self, command: str, *args) -> None:
+        """Run a keyboard-accessible edit command on the active SQL document."""
+        editor = self._current_editor()
+        if not isinstance(editor, SqlEditor):
+            return
+        method = getattr(editor, command, None)
+        if callable(method) and command in {
+            "indent_selected_lines",
+            "outdent_selected_lines",
+            "duplicate_lines",
+            "move_lines",
+        }:
+            method(*args)
 
     def _update_editor_actions(self, *_):
         self._set_result_controls()
