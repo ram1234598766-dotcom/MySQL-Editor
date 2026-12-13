@@ -18,13 +18,15 @@ def test_automatic_tls_does_not_require_an_explicit_certificate_file():
     assert "ssl_ca" not in options
 
 
-def test_strict_tls_enables_certificate_and_hostname_verification():
+def test_strict_tls_enables_certificate_and_hostname_verification(tmp_path):
+    ca_file = tmp_path / "private-ca.pem"
+    ca_file.write_text("test certificate placeholder", encoding="utf-8")
     options = DatabaseWorker._connect_options({
         "host": "db.example.invalid",
         "username": "test",
         "password": "not-stored",
         "tls_mode": "Verify server identity",
-        "ca_file": "/not/used/in/this/pure-unit-test.pem",
+        "ca_file": str(ca_file),
     })
     assert options["ssl_verify_cert"] is True
     assert options["ssl_verify_identity"] is True
@@ -2709,3 +2711,80 @@ def test_dashboard_metrics_worker_reads_mysql_status_on_worker_connection():
     assert result["observed_at"]
     assert connection.created_cursor.executed == ["SHOW GLOBAL STATUS"]
     assert connection.created_cursor.closed is True
+
+
+
+def test_unknown_tls_policy_is_rejected_instead_of_downgraded():
+    import pytest
+
+    with pytest.raises(ValueError, match="Unknown MySQL TLS policy"):
+        DatabaseWorker._connect_options({
+            "host": "db.example.test",
+            "username": "app",
+            "tls_mode": "best-effort",
+        })
+
+
+def test_strict_tls_rejects_missing_ca_file(tmp_path):
+    import pytest
+
+    with pytest.raises(ValueError, match="CA certificate file"):
+        DatabaseWorker._connect_options({
+            "host": "db.example.test",
+            "username": "app",
+            "tls_mode": "Verify server identity",
+            "ca_file": str(tmp_path / "missing.pem"),
+        })
+
+
+def test_connection_options_reject_invalid_ports_and_timeouts():
+    import pytest
+
+    valid = {
+        "host": "db.example.test",
+        "username": "app",
+        "tls_mode": "Automatic TLS",
+    }
+    for field, value, message in (
+        ("port", 0, "port must be between"),
+        ("port", 65536, "port must be between"),
+        ("port", True, "port must be an integer"),
+        ("read_timeout", 4, "read_timeout must be between"),
+        ("write_timeout", "unbounded", "write_timeout must be an integer"),
+    ):
+        with pytest.raises(ValueError, match=message):
+            DatabaseWorker._connect_options({**valid, field: value})
+
+
+def test_connection_options_require_host_and_username():
+    import pytest
+
+    for override, message in (
+        ({"host": "   "}, "hostname or IP address"),
+        ({"username": ""}, "username"),
+    ):
+        config = {
+            "host": "db.example.test",
+            "username": "app",
+            **override,
+        }
+        with pytest.raises(ValueError, match=message):
+            DatabaseWorker._connect_options(config)
+
+
+def test_connection_options_normalize_valid_timeout_and_port_strings():
+    options = DatabaseWorker._connect_options({
+        "host": " db.example.test ",
+        "username": " app ",
+        "port": "3307",
+        "read_timeout": "120",
+        "write_timeout": 45,
+        "tls_mode": "Automatic TLS",
+    })
+
+    assert options["host"] == "db.example.test"
+    assert options["user"] == "app"
+    assert options["port"] == 3307
+    assert options["read_timeout"] == 120
+    assert options["write_timeout"] == 45
+    assert options["allow_local_infile"] is False
