@@ -12,7 +12,7 @@ import threading
 import time
 import uuid
 import math
-from datetime import date, datetime, time as dtime
+from datetime import date, datetime, time as dtime, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
@@ -23,6 +23,19 @@ from mysql_editor.core import ScriptParseError, safe_identifier, sanitize_error_
 MAX_PREVIEW_ROWS = 2000
 FETCH_BATCH = 500
 RESULT_PAGE_ROWS = 1000
+
+DASHBOARD_STATUS_FIELDS = {
+    "Uptime": "uptime_seconds",
+    "Threads_connected": "threads_connected",
+    "Threads_running": "threads_running",
+    "Max_used_connections": "max_used_connections",
+    "Questions": "questions",
+    "Slow_queries": "slow_queries",
+    "Connections": "connections",
+    "Bytes_received": "bytes_received",
+    "Bytes_sent": "bytes_sent",
+    "Aborted_connects": "aborted_connects",
+}
 
 EXCEL_MAX_ROWS = 1_048_576
 EXCEL_MAX_COLUMNS = 16_384
@@ -87,6 +100,28 @@ def json_value(value: Any) -> Any:
     if isinstance(value, bytes):
         return "0x" + value.hex()
     return str(value)
+
+def parse_dashboard_status_rows(rows: list[tuple[Any, ...]]) -> dict[str, int]:
+    """Extract a small allowlisted set of numeric MySQL status counters."""
+    metrics: dict[str, int] = {}
+    reverse_fields = {
+        field: key for key, field in DASHBOARD_STATUS_FIELDS.items()
+    }
+    for row in rows:
+        if not isinstance(row, (list, tuple)) or len(row) < 2:
+            continue
+        name = str(row[0] or "")
+        metric_key = DASHBOARD_STATUS_FIELDS.get(name)
+        if metric_key is None:
+            continue
+        try:
+            value = int(str(row[1]).strip())
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if value >= 0:
+            metrics[metric_key] = value
+    return metrics
+
 
 def safe_db_error(error: BaseException) -> str:
     """Preserve useful database context while sanitizing and bounding driver errors."""
@@ -547,6 +582,20 @@ class DatabaseWorker(QThread):
         if action == "disconnect":
             preview_restore = self._close_connection()
             return {"ok": True, **preview_restore}
+        if action == "dashboard_metrics":
+            if self._connection is None:
+                return {"ok": False, "error": "Not connected to a MySQL server."}
+            cursor = self._connection.cursor()
+            try:
+                cursor.execute("SHOW GLOBAL STATUS")
+                rows = cursor.fetchall()
+            finally:
+                cursor.close()
+            return {
+                "ok": True,
+                "metrics": parse_dashboard_status_rows(rows),
+                "observed_at": datetime.now(timezone.utc).isoformat(),
+            }
         # Reading already-fetched rows from the local SQLite spool does not require
         # an active MySQL connection and never re-executes the user's SQL.
         if action == "fetch_result_page":
@@ -577,6 +626,7 @@ class DatabaseWorker(QThread):
         if action in {
             "query", "schema", "schema_objects", "table_preview", "table_preview_page",
             "inspect_schema_object", "update_table_cell", "use_schema", "commit", "rollback",
+            "dashboard_metrics",
         } and self._connection is None:
             return {"ok": False, "error": "Not connected to a MySQL server."}
         if action == "query":
