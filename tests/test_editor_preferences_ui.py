@@ -1108,3 +1108,37 @@ def test_dashboard_transaction_actions_use_existing_worker_guard(tmp_path, monke
         window.close()
         repository.close()
         _APP.processEvents()
+
+
+
+def test_dashboard_commit_is_not_queued_twice_while_first_action_is_pending(tmp_path, monkeypatch):
+    settings = SettingsStub()
+    monkeypatch.setattr("mysql_editor.ui.main_window.QSettings", lambda: settings)
+    repository = LocalRepository(tmp_path / "dashboard-duplicate-commit.sqlite3")
+    worker = StubWorker()
+    window = MainWindow(
+        worker,
+        repository,
+        object(),
+        {"id": "profile-duplicate-commit", "name": "Development", "host": "localhost", "port": 3306, "username": "reader"},
+        {"host": "localhost", "port": 3306, "username": "reader", "default_schema": "app_db", "tls_mode": "Automatic TLS"},
+        {"database": "app_db", "server_version": "8.4.3"},
+    )
+    try:
+        window._transaction_open = True
+        window._navigate("Dashboard")
+        button = window.dashboard.action_buttons["commit"]
+        assert button.isEnabled()
+        button.click()
+        assert window._transaction_action_pending
+        assert not button.isEnabled()
+        submission_count = len(worker.submissions)
+
+        window._handle_dashboard_action("commit")
+
+        assert len(worker.submissions) == submission_count
+        assert worker.submissions[-1][0] == "commit"
+    finally:
+        window.close()
+        repository.close()
+        _APP.processEvents()
