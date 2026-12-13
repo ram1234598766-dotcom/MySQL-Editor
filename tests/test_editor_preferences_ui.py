@@ -1224,6 +1224,7 @@ def test_production_profile_requires_confirmation_for_bounded_writes(tmp_path, m
         return QMessageBox.StandardButton.Yes
 
     monkeypatch.setattr("mysql_editor.ui.main_window.QMessageBox.warning", confirm)
+    assert window.connection_badge.property("connectionEnvironment") == "Production"
     try:
         sql = "SELECT 1;" + chr(10) + "UPDATE invoices SET status = 'reviewed' WHERE id = 42;"
         window._current_editor().setPlainText(sql)
