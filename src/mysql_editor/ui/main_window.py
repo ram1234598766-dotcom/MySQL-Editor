@@ -4285,6 +4285,7 @@ class MainWindow(QMainWindow):
                         f"Loaded {page_count:,} {page_description} row(s) from the local result cache · "
                         f"window rows {start + 1:,}–{end:,} of {total:,}. SQL was not rerun."
                     )
+            self._refresh_dashboard()
             return
         if action == "update_table_cell":
             self._cell_edit_pending = False
@@ -4305,6 +4306,7 @@ class MainWindow(QMainWindow):
                     )
                 else:
                     self.status.setText("Cell update failed · " + detail)
+                self._refresh_dashboard()
                 QMessageBox.warning(self, "Edit table cell", detail)
                 return
 
@@ -4396,6 +4398,7 @@ class MainWindow(QMainWindow):
                     f"Updated {context.get('table', 'table')}.{context.get('column_name', 'column')} according to the MySQL session's transaction policy."
                 )
             self._set_result_controls()
+            self._refresh_dashboard()
             return
         if action == "inspect_schema_object":
             schema = str(context.get("schema") or result.get("schema") or "")
