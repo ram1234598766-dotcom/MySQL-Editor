@@ -244,6 +244,28 @@ QCheckBox { spacing: 8px; }
 QCheckBox::indicator { width: @SIZE_CHECKBOX_INDICATOR@px; height: @SIZE_CHECKBOX_INDICATOR@px; }
 QCheckBox::indicator:unchecked { background: @STYLE_INPUT_BACKGROUND@; border: 1px solid @STYLE_CHECKBOX_BORDER@; border-radius: 3px; }
 QCheckBox::indicator:checked { background: @STYLE_CHECKBOX_CHECKED@; border: 1px solid @STYLE_CHECKBOX_CHECKED_BORDER@; border-radius: 3px; }
+QWidget#dashboardPage { background: @COLOR_WINDOW_BG@; }
+QFrame#dashboardHero { background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 @COLOR_SURFACE_RAISED@, stop:1 @COLOR_SURFACE_BASE@); border: 1px solid @COLOR_BORDER_SUBTLE@; border-radius: 13px; }
+QLabel#dashboardEyebrow { color: @COLOR_ACCENT_PRIMARY@; font-size: @TYPE_CAPTION@px; font-weight: 750; letter-spacing: 1.3px; }
+QLabel#dashboardHeroTitle { color: @COLOR_TEXT_PRIMARY@; font-size: @TYPE_PAGE_TITLE@px; font-weight: 750; }
+QLabel#dashboardHeroSubtitle { color: @COLOR_TEXT_SECONDARY@; font-size: @TYPE_BODY@px; }
+QFrame#dashboardCard { background: @COLOR_SURFACE_BASE@; border: 1px solid @COLOR_BORDER_SUBTLE@; border-radius: 11px; }
+QLabel#dashboardCardTitle { color: @COLOR_TEXT_PRIMARY@; font-size: @TYPE_PANEL_TITLE@px; font-weight: 700; }
+QLabel#dashboardCardDescription { color: @COLOR_TEXT_SECONDARY@; font-size: @TYPE_CAPTION@px; }
+QFrame#dashboardMetricCard { background: @COLOR_SURFACE_RAISED@; border: 1px solid @COLOR_BORDER_SUBTLE@; border-radius: 8px; }
+QLabel#dashboardMetricCaption { color: @COLOR_TEXT_SECONDARY@; font-size: 9px; font-weight: 750; letter-spacing: 0.8px; }
+QLabel#dashboardMetricValue { color: @COLOR_TEXT_PRIMARY@; font-size: 20px; font-weight: 750; }
+QLabel#dashboardDetailLabel { color: @COLOR_TEXT_SECONDARY@; font-size: @TYPE_CAPTION@px; }
+QLabel#dashboardDetailValue { color: @COLOR_TEXT_PRIMARY@; font-size: @TYPE_CAPTION@px; font-weight: 650; }
+QLabel#dashboardTemplateLabel { color: @COLOR_TEXT_PRIMARY@; font-size: @TYPE_CAPTION@px; }
+QPushButton#dashboardPrimaryAction { background: @COLOR_ACCENT_PRIMARY@; color: @COLOR_WINDOW_BG@; border: 1px solid @COLOR_ACCENT_PRIMARY@; border-radius: 7px; padding: 7px 12px; font-weight: 700; }
+QPushButton#dashboardPrimaryAction:hover { background: @STYLE_PRIMARY_HOVER@; }
+QPushButton#dashboardSecondaryAction { background: @COLOR_SURFACE_RAISED@; color: @COLOR_TEXT_PRIMARY@; border: 1px solid @COLOR_BORDER_SUBTLE@; border-radius: 7px; padding: 7px 12px; font-weight: 650; }
+QPushButton#dashboardSecondaryAction:hover { background: @COLOR_SURFACE_HOVER@; border-color: @COLOR_ACCENT_PRIMARY@; }
+QListWidget#dashboardOpenTabs { background: transparent; border: none; }
+QListWidget#dashboardOpenTabs::item { background: @COLOR_SURFACE_RAISED@; border: 1px solid @COLOR_BORDER_SUBTLE@; border-radius: 6px; margin: 2px 0; padding: 7px 9px; }
+QListWidget#dashboardOpenTabs::item:hover { background: @COLOR_SURFACE_HOVER@; }
+QListWidget#dashboardOpenTabs::item:selected { background: @COLOR_SURFACE_SELECTED@; }
 QLabel#statusSuccess { color: @COLOR_STATUS_SUCCESS@; }
 QLabel#statusWarning { color: @COLOR_STATUS_WARNING@; }
 QLabel#statusDanger { color: @COLOR_STATUS_DANGER@; }
