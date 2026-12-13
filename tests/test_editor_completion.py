@@ -1682,7 +1682,7 @@ def test_editor_keyboard_help_documents_bookmark_controls():
 
 def test_select_current_statement_excludes_delimiter_and_handles_semicolons_in_unicode_strings():
     editor = SqlEditor()
-    source = "SELECT '🧡;';\\nSELECT 'a;b';\\nSELECT 3;"
+    source = "SELECT '🧡;';\nSELECT 'a;b';\nSELECT 3;"
     original = source
     try:
         editor.setPlainText(source)
@@ -1705,7 +1705,7 @@ def test_select_current_statement_excludes_delimiter_and_handles_semicolons_in_u
 
 def test_select_current_statement_includes_attached_comments_but_not_delimiters():
     editor = SqlEditor()
-    source = "-- report query\\nSELECT id FROM orders;\\n-- next query\\nSELECT 2;"
+    source = "-- report query\nSELECT id FROM orders;\n-- next query\nSELECT 2;"
     try:
         editor.setPlainText(source)
         cursor = editor.textCursor()
@@ -1713,8 +1713,8 @@ def test_select_current_statement_includes_attached_comments_but_not_delimiters(
         editor.setTextCursor(cursor)
 
         assert editor.select_current_statement()
-        assert editor.textCursor().selectedText().replace("\\u2029", "\\n") == (
-            "-- report query\\nSELECT id FROM orders"
+        assert editor.textCursor().selectedText().replace("\u2029", "\n") == (
+            "-- report query\nSELECT id FROM orders"
         )
     finally:
         editor.deleteLater()
@@ -1724,9 +1724,9 @@ def test_select_current_statement_includes_attached_comments_but_not_delimiters(
 def test_select_current_statement_treats_custom_delimiter_routine_as_one_selection():
     editor = SqlEditor()
     source = (
-        "DELIMITER $$\\n"
-        "CREATE PROCEDURE demo() BEGIN SELECT 1; SELECT 2; END$$\\n"
-        "DELIMITER ;\\n"
+        "DELIMITER $$\n"
+        "CREATE PROCEDURE demo() BEGIN SELECT 1; SELECT 2; END$$\n"
+        "DELIMITER ;\n"
         "SELECT 3;"
     )
     try:
@@ -1736,7 +1736,7 @@ def test_select_current_statement_treats_custom_delimiter_routine_as_one_selecti
         editor.setTextCursor(cursor)
 
         assert editor.select_current_statement()
-        selected = editor.textCursor().selectedText().replace("\\u2029", "\\n")
+        selected = editor.textCursor().selectedText().replace("\u2029", "\n")
         assert selected.startswith("CREATE PROCEDURE demo()")
         assert selected.endswith("SELECT 2; END")
         assert "DELIMITER" not in selected
@@ -1748,7 +1748,7 @@ def test_select_current_statement_treats_custom_delimiter_routine_as_one_selecti
 
 def test_select_current_statement_fails_closed_on_malformed_delimiter():
     editor = SqlEditor()
-    source = "DELIMITER\\nSELECT 1;"
+    source = "DELIMITER\nSELECT 1;"
     try:
         editor.setPlainText(source)
         cursor = editor.textCursor()
