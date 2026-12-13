@@ -1369,14 +1369,17 @@ class DatabaseWorker(QThread):
                 "error": str(exc),
                 "results": [],
                 "duration_ms": 0,
+                "statement_audit": [],
                 "transaction_open": bool(getattr(self._connection, "in_transaction", False)),
             }
         if not statements:
             return {
                 "ok": False, "error": "There is no SQL statement to execute.",
+                "statement_audit": [],
                 "transaction_open": bool(getattr(self._connection, "in_transaction", False)),
             }
         results: list[dict[str, Any]] = []
+        statement_audit: list[dict[str, Any]] = []
         preview_rollback_rows: list[dict[str, Any]] = []
         preview_restore_errors: list[str] = []
         preview_invalidated_result_ids: list[str] = []
@@ -1392,6 +1395,9 @@ class DatabaseWorker(QThread):
                 statement_start = time.perf_counter()
                 connection_lost = False
                 result_id: str | None = None
+                rows_fetched = 0
+                affected_rows: int | None = None
+                warning_count = 0
                 transaction_open_before = bool(
                     getattr(self._connection, "in_transaction", False)
                 )
@@ -1432,6 +1438,7 @@ class DatabaseWorker(QThread):
                                  for i, row in enumerate(serialized)],
                             )
                             count += len(serialized)
+                            rows_fetched = count
                             if count >= next_progress_row:
                                 self._report_activity(f"Fetched {count:,} result row(s) so far…")
                                 next_progress_row = ((count // 5000) + 1) * 5000
@@ -1447,6 +1454,7 @@ class DatabaseWorker(QThread):
                         })
                     else:
                         affected = max(0, int(cursor.rowcount))
+                        affected_rows = affected
                         result_id = uuid.uuid4().hex
                         rows = [["Statement executed", affected]]
                         self._save_rows(result_id, ["Result", "Affected rows"], sql, rows)
@@ -1482,8 +1490,26 @@ class DatabaseWorker(QThread):
                             # are now final and must not later be "rolled back" locally.
                             self._table_preview_undo.clear()
                             preview_transaction_finalized = True
+                    statement_audit.append({
+                        "statement_index": statement_number,
+                        "statement_count": len(statements),
+                        "status": "success",
+                        "duration_ms": int((time.perf_counter() - statement_start) * 1000),
+                        "rows_fetched": rows_fetched,
+                        "affected_rows": affected_rows,
+                        "warning_count": warning_count,
+                    })
                 except Exception as exc:
                     interrupted = is_query_interrupted(exc)
+                    statement_audit.append({
+                        "statement_index": statement_number,
+                        "statement_count": len(statements),
+                        "status": "interrupted" if interrupted else "failed",
+                        "duration_ms": int((time.perf_counter() - statement_start) * 1000),
+                        "rows_fetched": rows_fetched,
+                        "affected_rows": affected_rows,
+                        "warning_count": warning_count,
+                    })
                     connection_lost = is_connection_lost(exc)
                     if result_id is not None and self._spool is not None:
                         # A fetch/serialization failure must not leave an invisible partial
@@ -1526,6 +1552,7 @@ class DatabaseWorker(QThread):
                     return {
                         "ok": False, "results": results, "error": safe_db_error(exc),
                         "interrupted": interrupted, "connection_lost": connection_lost,
+                        "statement_audit": statement_audit,
                         "duration_ms": int((time.perf_counter() - started) * 1000),
                         "transaction_open": False if connection_lost else bool(
                             getattr(self._connection, "in_transaction", False)
@@ -1544,6 +1571,7 @@ class DatabaseWorker(QThread):
                 self._active_query_task_id = None
         return {
             "ok": True, "results": results,
+            "statement_audit": statement_audit,
             "duration_ms": int((time.perf_counter() - started) * 1000),
             "transaction_open": bool(getattr(self._connection, "in_transaction", False)),
             "preview_rollback_rows": preview_rollback_rows,

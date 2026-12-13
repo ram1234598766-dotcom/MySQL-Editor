@@ -49,7 +49,7 @@ MySQL Editor is a local-first desktop application for connecting to a MySQL serv
 - Configurable connection TLS policy and finite connection/read/write timeouts. The database worker independently validates the host, username, port, timeout bounds, TLS policy, and any supplied strict-mode CA file before calling the driver; unknown TLS-policy values fail closed rather than silently becoming automatic TLS.
 - **Explain SELECT** requests `EXPLAIN FORMAT=JSON` for the statement under the cursor and opens an expandable operation tree plus the original JSON. Optimizer costs/row counts are estimates; this does not execute the SELECT. If the server doesn't support JSON EXPLAIN or the request fails, the workspace reports the issue without running the original query.
 - Schema tree for databases, tables, and views; double-click a table for a limited preview.
-- Commit and Rollback controls, query history that is opt-in, and high-impact SQL confirmation prompts.
+- Commit and Rollback controls, opt-in SQL-text query history, a metadata-only local execution audit, and high-impact SQL confirmation prompts.
 - Environment-aware connection profiles labelled Unclassified, Development, Staging, or Production. The environment is visible in the connection context and bound into query-tab target identity; Production and Unclassified profiles require explicit confirmation before statements the local advisory considers potentially mutating are submitted. Production profiles also require strict certificate and hostname verification at both the dialog and worker boundary, plus a typed `PRODUCTION` confirmation before submitting statements the risk advisory classifies as potentially mutating. Existing profiles migrate to Unclassified for operator review. These are client-side safeguards, not server-side authorization.
 
 ### Results and release engineering
@@ -204,6 +204,9 @@ Refresh the schema tree to read database names and table/view objects visible to
 Query history is **off by default**. It can be enabled in Settings. When enabled, SQL text, profile label, result status, duration, and timestamp are stored locally after heuristic redaction of common credential-like syntax. Redaction cannot guarantee that every possible secret or sensitive literal is detected. Avoid putting passwords, tokens, or confidential data directly in SQL text.
 
 Disabling history clears saved query history. Do not enable it on a shared computer unless you are comfortable with the SQL that might remain in the Windows user's local data directory.
+
+### Local Execution Audit
+A separate local execution audit is always enabled and retains the newest **2,000 statement records**. Open **Settings → Execution Audit → View local execution audit** to search by profile, environment, schema, risk, outcome, or timestamp, export the visible records to CSV, or clear the log. It records statement position, the local risk category, success/failure/interruption, elapsed time, fetched or affected row counts, and MySQL warning counts. It does **not** record SQL text, parameter values, result rows, credentials, or raw driver errors. The log is stored in the local settings database and is not uploaded. It is a workstation troubleshooting aid, not tamper-proof evidence, a centralized audit service, or a replacement for MySQL server audit facilities.
 
 ### Saved Queries
 Save a useful statement as a SQL snippet and reopen it from Saved Queries. Snippets are ordinary local SQL files, not encrypted secret storage. Never put passwords, access tokens, or production secrets inside snippets.

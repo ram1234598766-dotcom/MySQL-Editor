@@ -2848,3 +2848,115 @@ def test_production_tls_policy_is_case_insensitive_for_environment_label():
             "environment": " production ",
             "tls_mode": "Automatic TLS",
         })
+
+
+
+def test_execute_script_returns_per_statement_audit_metadata_without_sql_text():
+    worker = DatabaseWorker()
+    worker._initialize_result_spool()
+
+    class Cursor:
+        def __init__(self):
+            self.with_rows = False
+            self.rowcount = -1
+            self.warning_count = 0
+            self.description = None
+            self._sent_rows = False
+
+        def execute(self, sql):
+            if sql.lstrip().upper().startswith("SELECT"):
+                self.with_rows = True
+                self.description = [("value",)]
+                self.rowcount = -1
+            else:
+                self.with_rows = False
+                self.description = None
+                self.rowcount = 3
+            self.warning_count = 2
+
+        def fetchmany(self, _size):
+            if self.with_rows and not self._sent_rows:
+                self._sent_rows = True
+                return [(1,), (2,)]
+            return []
+
+        def close(self):
+            pass
+
+    class Connection:
+        in_transaction = False
+
+        def cursor(self):
+            return Cursor()
+
+        def close(self):
+            pass
+
+    worker._connection = Connection()
+    sql = "SELECT 'private-value' AS value; UPDATE accounts SET state='private-value'"
+    try:
+        result = worker._execute_script(sql)
+        assert result["ok"] is True
+        events = result["statement_audit"]
+        assert len(events) == 2
+        assert events[0]["statement_index"] == 1 and events[0]["status"] == "success"
+        assert events[0]["rows_fetched"] == 2
+        assert events[0]["affected_rows"] is None and events[0]["warning_count"] == 2
+        assert events[1]["statement_index"] == 2 and events[1]["status"] == "success"
+        assert events[1]["rows_fetched"] == 0 and events[1]["affected_rows"] == 3
+        serialized = repr(events)
+        assert "private-value" not in serialized
+        assert "SELECT" not in serialized and "UPDATE" not in serialized
+        assert "sql" not in {key for event in events for key in event}
+    finally:
+        worker._cleanup_resources()
+
+
+def test_execute_script_audit_marks_failed_statement_and_preserves_prior_success():
+    worker = DatabaseWorker()
+    worker._initialize_result_spool()
+
+    class Cursor:
+        def __init__(self):
+            self.with_rows = False
+            self.rowcount = 0
+            self.warning_count = 0
+            self.description = None
+            self.sent = False
+
+        def execute(self, sql):
+            if sql.lstrip().upper().startswith("SELECT"):
+                self.with_rows = True
+                self.description = [("value",)]
+                self.rowcount = -1
+            else:
+                raise RuntimeError("synthetic driver failure")
+
+        def fetchmany(self, _size):
+            if self.with_rows and not self.sent:
+                self.sent = True
+                return [(1,)]
+            return []
+
+        def close(self):
+            pass
+
+    class Connection:
+        in_transaction = False
+
+        def cursor(self):
+            return Cursor()
+
+        def close(self):
+            pass
+
+    worker._connection = Connection()
+    try:
+        result = worker._execute_script("SELECT 1; UPDATE t SET x=2")
+        assert result["ok"] is False
+        events = result["statement_audit"]
+        assert [item["status"] for item in events] == ["success", "failed"]
+        assert [item["statement_index"] for item in events] == [1, 2]
+        assert all("sql" not in item for item in events)
+    finally:
+        worker._cleanup_resources()

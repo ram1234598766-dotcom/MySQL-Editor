@@ -7,6 +7,8 @@
 
 ## Unreleased
 
+- **Local execution audit:** Record each attempted statement's position, environment, local risk label, outcome, elapsed time, fetched/affected row counts, and MySQL warning count. The newest 2,000 records are stored in SQLite without SQL text, parameters, result rows, credentials, or raw driver errors. A searchable viewer supports filtered CSV export and explicit clearing. This is local troubleshooting metadata, not tamper-proof or centralized audit logging.
+
 - **Connection-policy validation:** The database worker now validates host, username, port, and finite read/write timeout bounds independently of the connection dialog. Unknown TLS policy values are rejected instead of being treated as Automatic TLS. A supplied CA file in strict server-identity mode must exist as a file before the driver is called. Production profiles require strict certificate and hostname verification; this is enforced in both the dialog and worker.
 - **Expanded SQL risk advisory:** Additional high-impact patterns include global/persistent server setting changes, replica and group-replication controls, instance cloning, table locks, plugin changes, server and table maintenance, account/role changes, password and session binary-logging changes, and dynamic `PREPARE`/`EXECUTE` statements. Detection remains heuristic and is not a permission boundary.
 - **Ambiguous transaction recovery:** If the MySQL connection is lost while a transaction or commit outcome may be uncertain, affected cached table previews are invalidated rather than restored as though rollback were guaranteed. Re-preview tables after reconnecting before editing or exporting them.

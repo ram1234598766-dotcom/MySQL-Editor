@@ -51,6 +51,7 @@ from mysql_editor.ui.query_lifecycle import classify_query_outcome
 from mysql_editor.ui.schema_tools import qualified_identifier, schema_status_message, select_preview_sql
 from mysql_editor.ui.schema_inspector import SchemaObjectInspectorDialog
 from mysql_editor.ui.cell_editor import EditTableCellDialog
+from mysql_editor.ui.audit_log import ExecutionAuditDialog
 from mysql_editor.ui.explain_plan import ExplainPlanDialog, ExplainPlanError, extract_explain_json
 from mysql_editor.update_checker import UpdateCheckResult, UpdateCheckThread, is_safe_release_url
 from mysql_editor.recent_files import (
@@ -1124,6 +1125,9 @@ class MainWindow(QMainWindow):
         history_action.toggled.connect(self._set_history_enabled)
         history_menu.addAction(history_action)
         self._action(history_menu, "Clear query history", "", self.clear_history)
+
+        audit_menu = settings_menu.addMenu("Execution Audit")
+        self._action(audit_menu, "View local execution audit…", "", self.show_execution_audit)
         help_menu = self.menuBar().addMenu("&Help")
         self._action(help_menu, "Guided tour", "F1", self._show_product_tour)
         self._action(help_menu, "Check for updates…", "", self.check_for_updates)
@@ -2729,8 +2733,13 @@ class MainWindow(QMainWindow):
             "profile_name": self.profile.get("name", "Connection"),
         }
         query_context.update(additional_context or {})
-        # The history entry records the exact EXPLAIN request submitted to MySQL.
+        # The execution audit stores only per-statement metadata, never this SQL text.
         query_context["sql"] = sql
+        query_context["environment"] = environment
+        query_context["schema_name"] = str(
+            self._active_schema_name or self.config.get("default_schema") or ""
+        )
+        query_context["risk_levels"] = [risk for _number, risk, _message in risks]
         self._dispatch("query", {"sql": sql}, query_context)
         self._set_result_message(
             "SQL is queued for the database worker. The editor remains responsive."
@@ -4037,6 +4046,7 @@ class MainWindow(QMainWindow):
                 self._transaction_open = bool(result["transaction_open"])
             self._last_duration = max(0, int(result.get("duration_ms", 0) or 0))
             outcome = classify_query_outcome(result, self._cancellation_requested)
+            self._record_execution_audit(context, result)
             self._query_running = False
             self._cancellation_requested = False
             self._sync_connection_controls()
@@ -5847,6 +5857,60 @@ class MainWindow(QMainWindow):
             f"Replaced {replaced:,} occurrence(s)." if replaced
             else f"No matches for {needle!r}."
         )
+
+    def show_execution_audit(self):
+        """Open the local metadata-only SQL execution audit viewer."""
+        dialog = ExecutionAuditDialog(self.repository, self)
+        dialog.exec()
+
+    def _record_execution_audit(self, context: dict, result: dict) -> None:
+        """Persist worker-reported statement metrics without retaining SQL or result data."""
+        events = result.get("statement_audit")
+        if not isinstance(events, list) or not events:
+            return
+        risk_levels = context.get("risk_levels", [])
+        if not isinstance(risk_levels, (list, tuple)):
+            risk_levels = []
+        safe_events = []
+        for event in events:
+            if not isinstance(event, dict):
+                continue
+            item = dict(event)
+            try:
+                statement_index = max(1, int(item.get("statement_index", 1)))
+            except (TypeError, ValueError, OverflowError):
+                statement_index = 1
+            item["risk_level"] = (
+                risk_levels[statement_index - 1]
+                if statement_index <= len(risk_levels)
+                else "unknown"
+            )
+            safe_events.append(item)
+        if not safe_events:
+            return
+        try:
+            self.repository.add_audit_events(
+                profile_name=str(context.get("profile_name") or "Connection"),
+                environment=str(
+                    context.get("environment")
+                    or self.profile.get("environment")
+                    or self.config.get("environment")
+                    or "Unclassified"
+                ),
+                schema_name=str(
+                    context.get("schema_name")
+                    or self._active_schema_name
+                    or self.config.get("default_schema")
+                    or ""
+                ),
+                events=safe_events,
+            )
+        except Exception as exc:
+            # Audit persistence must never interrupt the user's query-result workflow.
+            self.status.setToolTip(
+                "The query completed, but its local execution-audit metadata could not be saved: "
+                + sanitize_error_message(exc, fallback="local storage error")
+            )
 
     def clear_history(self):
         self.repository.set_history_enabled(False)
