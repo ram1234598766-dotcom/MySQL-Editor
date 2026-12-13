@@ -460,8 +460,9 @@ class SqlEditor(QPlainTextEdit):
         self.setAccessibleName("SQL query editor")
         self.setAccessibleDescription(
             "Write MySQL queries here. Press Ctrl+Space to open completion and Ctrl+/ to toggle "
-            "MySQL line comments on the current line or selected lines. Enter preserves "
-            "indentation; matching brackets are highlighted."
+            "MySQL line comments on the current line or selected lines. Use Alt+Up/Down to move "
+            "lines, Ctrl+Shift+D to duplicate lines, Tab/Shift+Tab to indent or outdent selected "
+            "lines, and Enter to preserve indentation. Matching brackets are highlighted."
         )
         self.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
         font = QFont("Cascadia Code")
@@ -1235,6 +1236,184 @@ class SqlEditor(QPlainTextEdit):
         self.highlight_current_line()
         return True
 
+    @staticmethod
+    def _utf16_length(value: str) -> int:
+        """Return the number of UTF-16 code units used by Qt cursor positions."""
+        return sum(2 if ord(character) > 0xFFFF else 1 for character in value)
+
+    def _selected_line_bounds(self) -> tuple[int, int]:
+        """Return inclusive document block numbers touched by the active selection."""
+        cursor = self.textCursor()
+        start_position = cursor.selectionStart() if cursor.hasSelection() else cursor.position()
+        end_position = (
+            max(start_position, cursor.selectionEnd() - 1)
+            if cursor.hasSelection()
+            else cursor.position()
+        )
+        first = self.document().findBlock(start_position)
+        last = self.document().findBlock(end_position)
+        return first.blockNumber(), last.blockNumber()
+
+    def _replace_lines_preserving_cursor(
+        self,
+        lines: list[str],
+        map_line,
+        map_column,
+    ) -> None:
+        """Replace document lines as one undo step and restore UTF-16 cursor positions."""
+        original_lines = self.toPlainText().split("\n")
+        cursor = self.textCursor()
+        endpoints = (cursor.anchor(), cursor.position())
+        endpoint_locations = []
+        for position in endpoints:
+            block = self.document().findBlock(position)
+            line_number = max(0, min(block.blockNumber(), len(original_lines) - 1))
+            column = max(0, position - block.position())
+            endpoint_locations.append((line_number, column))
+
+        def absolute_position(line_number: int, column: int) -> int:
+            if line_number >= len(lines):
+                return sum(self._utf16_length(line) for line in lines) + len(lines) - 1
+            bounded_line = max(0, line_number)
+            preceding = sum(self._utf16_length(line) + 1 for line in lines[:bounded_line])
+            return preceding + min(max(0, column), self._utf16_length(lines[bounded_line]))
+
+        mapped = []
+        for line_number, column in endpoint_locations:
+            target_line = max(0, min(map_line(line_number, column), len(lines) - 1))
+            target_column = max(0, map_column(line_number, column))
+            mapped.append(absolute_position(target_line, target_column))
+
+        new_text = "\n".join(lines)
+        if new_text == self.toPlainText():
+            return
+
+        edit = QTextCursor(self.document())
+        edit.beginEditBlock()
+        try:
+            edit.select(QTextCursor.SelectionType.Document)
+            edit.insertText(new_text)
+        finally:
+            edit.endEditBlock()
+
+        restored = QTextCursor(self.document())
+        restored.setPosition(min(mapped[0], self.document().characterCount() - 1))
+        restored.setPosition(
+            min(mapped[1], self.document().characterCount() - 1),
+            QTextCursor.MoveMode.KeepAnchor,
+        )
+        self.setTextCursor(restored)
+        self.ensureCursorVisible()
+        self.highlight_current_line()
+
+    def indent_selected_lines(self) -> bool:
+        """Indent every line touched by the selection as one undoable edit."""
+        lines = self.toPlainText().split("\n")
+        start, end = self._selected_line_bounds()
+        prefix = " " * self._tab_width_spaces
+        updated = list(lines)
+        for line_number in range(start, end + 1):
+            updated[line_number] = prefix + updated[line_number]
+
+        def map_column(line_number: int, column: int) -> int:
+            return column + len(prefix) if start <= line_number <= end else column
+
+        self._replace_lines_preserving_cursor(updated, lambda line, _column: line, map_column)
+        return True
+
+    def outdent_selected_lines(self) -> bool:
+        """Remove one indentation level from each selected line as one undoable edit."""
+        lines = self.toPlainText().split("\n")
+        start, end = self._selected_line_bounds()
+        updated = list(lines)
+        removed_by_line: dict[int, int] = {}
+        for line_number in range(start, end + 1):
+            line = updated[line_number]
+            if line.startswith("\t"):
+                removed = 1
+            else:
+                removed = min(
+                    self._tab_width_spaces,
+                    len(line) - len(line.lstrip(" ")),
+                )
+            removed_by_line[line_number] = removed
+            updated[line_number] = line[removed:]
+
+        def map_column(line_number: int, column: int) -> int:
+            removed = removed_by_line.get(line_number, 0)
+            return max(0, column - removed)
+
+        self._replace_lines_preserving_cursor(updated, lambda line: line, map_column)
+        return True
+
+    def duplicate_lines(self) -> bool:
+        """Duplicate the active line or selected line block below itself."""
+        lines = self.toPlainText().split("\n")
+        start, end = self._selected_line_bounds()
+        count = end - start + 1
+        copied = lines[start : end + 1]
+        updated = lines[: end + 1] + copied + lines[end + 1 :]
+
+        def map_line(line_number: int, _column: int) -> int:
+            return line_number + count if line_number >= start else line_number
+
+        self._replace_lines_preserving_cursor(
+            updated,
+            map_line,
+            lambda _line, column: column,
+        )
+        return True
+
+    def move_lines(self, direction: int) -> bool:
+        """Move the active line or selected line block one position up or down."""
+        if direction not in (-1, 1):
+            return False
+        lines = self.toPlainText().split("\n")
+        start, end = self._selected_line_bounds()
+        if direction < 0:
+            if start == 0:
+                return False
+            updated = (
+                lines[: start - 1]
+                + lines[start : end + 1]
+                + [lines[start - 1]]
+                + lines[end + 1 :]
+            )
+
+            def map_line(line_number: int, column: int) -> int:
+                if start <= line_number <= end:
+                    return line_number - 1
+                if line_number == start - 1:
+                    return end
+                if line_number == end + 1 and column == 0:
+                    return end
+                return line_number
+        else:
+            if end >= len(lines) - 1:
+                return False
+            updated = (
+                lines[:start]
+                + [lines[end + 1]]
+                + lines[start : end + 1]
+                + lines[end + 2 :]
+            )
+
+            def map_line(line_number: int, column: int) -> int:
+                if start <= line_number <= end:
+                    return line_number + 1
+                if line_number == end + 1 and column == 0:
+                    return end + 2
+                if line_number == end + 1:
+                    return start
+                return line_number
+
+        self._replace_lines_preserving_cursor(
+            updated,
+            map_line,
+            lambda _line, column: column,
+        )
+        return True
+
     def keyPressEvent(self, event):
         key = event.key()
         popup = self._completer.popup()
@@ -1245,6 +1424,23 @@ class SqlEditor(QPlainTextEdit):
         ):
             popup.hide()
             self._toggle_line_comments()
+            event.accept()
+            return
+        if (
+            key == Qt.Key.Key_D
+            and modifiers & Qt.KeyboardModifier.ControlModifier
+            and modifiers & Qt.KeyboardModifier.ShiftModifier
+        ):
+            popup.hide()
+            self.duplicate_lines()
+            event.accept()
+            return
+        if (
+            modifiers & Qt.KeyboardModifier.AltModifier
+            and key in (Qt.Key.Key_Up, Qt.Key.Key_Down)
+        ):
+            popup.hide()
+            self.move_lines(-1 if key == Qt.Key.Key_Up else 1)
             event.accept()
             return
         if key == Qt.Key.Key_Space and modifiers & Qt.KeyboardModifier.ControlModifier:
@@ -1284,13 +1480,23 @@ class SqlEditor(QPlainTextEdit):
             self._insert_newline_with_indentation()
             event.accept()
             return
+        if key == Qt.Key.Key_Backtab or (
+            key == Qt.Key.Key_Tab
+            and modifiers & Qt.KeyboardModifier.ShiftModifier
+        ):
+            self.outdent_selected_lines()
+            event.accept()
+            return
         if key == Qt.Key.Key_Tab and event.modifiers() == Qt.KeyboardModifier.NoModifier:
             cursor = self.textCursor()
-            if not cursor.hasSelection():
-                cursor.insertText(" " * self._tab_width_spaces)
-                self.setTextCursor(cursor)
+            if cursor.hasSelection():
+                self.indent_selected_lines()
                 event.accept()
                 return
+            cursor.insertText(" " * self._tab_width_spaces)
+            self.setTextCursor(cursor)
+            event.accept()
+            return
         super().keyPressEvent(event)
         typed = event.text()
         if typed and (typed[-1].isalnum() or typed[-1] in "_$"):
