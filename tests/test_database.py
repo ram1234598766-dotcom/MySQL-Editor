@@ -3268,3 +3268,15 @@ def test_compare_schemas_fails_closed_when_structural_metadata_is_unavailable():
     assert "columns" in result["error"].lower()
     assert "access denied" in result["error"].lower()
     assert not any(query.startswith("SHOW CREATE") for query in executed)
+
+
+def test_unknown_connection_environment_is_rejected_instead_of_bypassing_tls_policy():
+    import pytest
+
+    with pytest.raises(ValueError, match="Unknown MySQL connection environment"):
+        DatabaseWorker._connect_options({
+            "host": "db.example.test",
+            "username": "app",
+            "tls_mode": "Disabled",
+            "environment": "Prodution",
+        })
