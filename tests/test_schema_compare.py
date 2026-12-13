@@ -386,3 +386,61 @@ def test_untracked_table_option_changes_are_review_required_not_low_risk():
     assert item["risk_level"] == "unknown"
     assert any("partitioning" in reason for reason in item["risk_reasons"])
     assert result["risk_counts"]["unknown"] == 1
+
+
+
+def test_schema_migration_withholds_unresolved_foreign_key_parent_and_dependents():
+    q = chr(96)
+    source = {
+        "child": {
+            "type": "BASE TABLE",
+            "definition": f"CREATE TABLE {q}child{q} (parent_id int)",
+            "structure": {"foreign_keys": [{
+                "name": "fk_missing",
+                "referenced_schema": "source",
+                "referenced_table": "invisible_parent",
+            }]},
+        },
+        "grandchild": {
+            "type": "BASE TABLE",
+            "definition": f"CREATE TABLE {q}grandchild{q} (child_id int)",
+            "structure": {"foreign_keys": [{
+                "name": "fk_child",
+                "referenced_schema": "source",
+                "referenced_table": "child",
+            }]},
+        },
+    }
+    result = compare_schema_object_maps("source", "target", source, {})
+    assert result["generated_table_count"] == 0
+    assert result["withheld_table_count"] == 2
+    assert result["migration_sql"] == ""
+    assert any("not visible" in note.lower() for note in result["migration_notes"])
+
+
+def test_schema_migration_withholds_child_when_destination_parent_is_not_a_table():
+    q = chr(96)
+    source = {
+        "child": {
+            "type": "BASE TABLE",
+            "definition": f"CREATE TABLE {q}child{q} (parent_id int)",
+            "structure": {"foreign_keys": [{
+                "name": "fk_parent",
+                "referenced_schema": "source",
+                "referenced_table": "parent",
+            }]},
+        },
+        "parent": {
+            "type": "BASE TABLE",
+            "definition": f"CREATE TABLE {q}parent{q} (id int)",
+            "structure": {"foreign_keys": []},
+        },
+    }
+    target = {
+        "parent": {"type": "VIEW", "definition": "CREATE VIEW parent AS SELECT 1"}
+    }
+    result = compare_schema_object_maps("source", "target", source, target)
+    assert result["generated_table_count"] == 0
+    assert result["withheld_table_count"] == 1
+    assert result["migration_sql"] == ""
+    assert any("rather than a base table" in note for note in result["migration_notes"])

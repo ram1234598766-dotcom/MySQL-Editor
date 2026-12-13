@@ -378,29 +378,68 @@ def _source_only_table_order(
     source_objects: Mapping[str, Mapping[str, Any]],
     target_objects: Mapping[str, Mapping[str, Any]],
 ) -> tuple[list[str], set[str], list[str]]:
-    """Return a deterministic parent-before-child order and tables blocked by FK cycles."""
+    """Return parent-before-child order; withhold cycles and unresolved FK parents."""
     source_only = {
         name: item for name, item in source_objects.items()
         if name not in target_objects
         and str(item.get("type") or "").upper() == "BASE TABLE"
     }
     by_folded_name = {name.casefold(): name for name in source_only}
+    source_by_folded = {name.casefold(): name for name in source_objects}
+    target_by_folded = {name.casefold(): name for name in target_objects}
     dependencies: dict[str, set[str]] = {name: set() for name in source_only}
     notes: list[str] = []
+
     for table_name, item in source_only.items():
         structure = item.get("structure") or {}
-        for foreign_key in structure.get("foreign_keys", []) if isinstance(structure, Mapping) else []:
+        foreign_keys = structure.get("foreign_keys", []) if isinstance(structure, Mapping) else []
+        for foreign_key in foreign_keys:
             referenced_schema = str(foreign_key.get("referenced_schema") or source_schema)
             referenced_table = str(foreign_key.get("referenced_table") or "")
+            if not referenced_table:
+                continue
             if referenced_schema.casefold() != source_schema.casefold():
                 notes.append(
                     f"{table_name}: references external schema {referenced_schema}.{referenced_table}; "
                     "verify that dependency and its privileges exist in the destination environment."
                 )
                 continue
-            parent = by_folded_name.get(referenced_table.casefold())
+
+            folded_parent = referenced_table.casefold()
+            parent = by_folded_name.get(folded_parent)
             if parent and parent.casefold() != table_name.casefold():
                 dependencies[table_name].add(parent)
+                continue
+            if folded_parent == table_name.casefold():
+                continue
+
+            target_parent = target_by_folded.get(folded_parent)
+            if target_parent is not None:
+                target_type = str(target_objects[target_parent].get("type") or "").upper()
+                if target_type == "BASE TABLE":
+                    continue
+                dependencies[table_name].add(f"__unusable_target__:{target_parent}")
+                notes.append(
+                    f"{table_name}: foreign key references {referenced_table}, but the destination "
+                    f"object is {target_type or 'unknown'} rather than a base table; CREATE was withheld."
+                )
+                continue
+
+            source_parent = source_by_folded.get(folded_parent)
+            if source_parent is not None:
+                source_type = str(source_objects[source_parent].get("type") or "").upper()
+                dependencies[table_name].add(f"__unusable_source__:{source_parent}")
+                notes.append(
+                    f"{table_name}: foreign key references {referenced_table}, but the source object "
+                    f"is {source_type or 'unknown'} and is not a migratable base table; CREATE was withheld."
+                )
+                continue
+
+            dependencies[table_name].add(f"__unresolved__:{referenced_table.casefold()}")
+            notes.append(
+                f"{table_name}: foreign-key parent {referenced_table} in source schema "
+                "was not visible in the comparison metadata; CREATE was withheld pending privilege review."
+            )
 
     pending = {name: set(parents) for name, parents in dependencies.items()}
     ordered: list[str] = []
@@ -419,11 +458,16 @@ def _source_only_table_order(
 
     blocked = set(pending)
     if blocked:
-        notes.append(
-            "Foreign-key cycle or dependent cycle blocks automatic CREATE ordering for: "
-            + ", ".join(sorted(blocked, key=str.casefold))
-            + ". Review these tables manually; no CREATE statements were generated for them."
+        blocked_names = sorted(
+            (name for name in blocked if not name.startswith("__")),
+            key=str.casefold,
         )
+        if blocked_names:
+            notes.append(
+                "Foreign-key cycle or unresolved dependency chain blocks automatic CREATE ordering for: "
+                + ", ".join(blocked_names)
+                + ". Review these tables manually; no CREATE statements were generated for them."
+            )
     return ordered, blocked, notes
 
 
