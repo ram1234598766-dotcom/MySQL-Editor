@@ -1274,7 +1274,7 @@ class SqlEditor(QPlainTextEdit):
 
         mapped = []
         for line_number, column in endpoint_locations:
-            target_line = max(0, min(map_line(line_number), len(lines) - 1))
+            target_line = max(0, min(map_line(line_number, column), len(lines) - 1))
             target_column = max(0, map_column(line_number, column))
             mapped.append(absolute_position(target_line, target_column))
 
@@ -1312,7 +1312,7 @@ class SqlEditor(QPlainTextEdit):
         def map_column(line_number: int, column: int) -> int:
             return column + len(prefix) if start <= line_number <= end else column
 
-        self._replace_lines_preserving_cursor(updated, lambda line: line, map_column)
+        self._replace_lines_preserving_cursor(updated, lambda line, _column: line, map_column)
         return True
 
     def outdent_selected_lines(self) -> bool:
@@ -1348,7 +1348,7 @@ class SqlEditor(QPlainTextEdit):
         copied = lines[start : end + 1]
         updated = lines[: end + 1] + copied + lines[end + 1 :]
 
-        def map_line(line_number: int) -> int:
+        def map_line(line_number: int, _column: int) -> int:
             return line_number + count if line_number >= start else line_number
 
         self._replace_lines_preserving_cursor(
@@ -1374,10 +1374,12 @@ class SqlEditor(QPlainTextEdit):
                 + lines[end + 1 :]
             )
 
-            def map_line(line_number: int) -> int:
+            def map_line(line_number: int, column: int) -> int:
                 if start <= line_number <= end:
                     return line_number - 1
                 if line_number == start - 1:
+                    return end
+                if line_number == end + 1 and column == 0:
                     return end
                 return line_number
         else:
@@ -1390,9 +1392,11 @@ class SqlEditor(QPlainTextEdit):
                 + lines[end + 2 :]
             )
 
-            def map_line(line_number: int) -> int:
+            def map_line(line_number: int, column: int) -> int:
                 if start <= line_number <= end:
                     return line_number + 1
+                if line_number == end + 1 and column == 0:
+                    return end + 2
                 if line_number == end + 1:
                     return start
                 return line_number
