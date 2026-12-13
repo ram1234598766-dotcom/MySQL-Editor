@@ -543,6 +543,8 @@ class DashboardWidget(QWidget):
         values = metrics if isinstance(metrics, dict) else {}
         if error:
             self.refresh_metrics_button.setEnabled(True)
+            for label in self.server_values.values():
+                label.setText("Unavailable")
             self.metrics_status.setText(f"Server metrics unavailable · {error}")
             self.metrics_status.setToolTip(error)
             return
