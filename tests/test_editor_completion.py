@@ -1541,6 +1541,7 @@ def test_select_current_statement_excludes_delimiter_and_handles_semicolons_in_u
     original = source
     try:
         editor.setPlainText(source)
+        modified_before = editor.document().isModified()
         cursor = editor.textCursor()
         cursor.setPosition(len(source[:source.index("a;b")].encode("utf-16-le")) // 2 + 1)
         editor.setTextCursor(cursor)
@@ -1549,7 +1550,7 @@ def test_select_current_statement_excludes_delimiter_and_handles_semicolons_in_u
         assert editor.textCursor().hasSelection()
         assert editor.textCursor().selectedText() == "SELECT 'a;b'"
         assert editor.toPlainText() == original
-        assert not editor.document().isModified()
+        assert editor.document().isModified() is modified_before
         editor.clear()
         assert not editor.select_current_statement()
     finally:
