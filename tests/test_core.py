@@ -436,3 +436,36 @@ def test_sqlglot_formatter_refuses_delimiter_scripts_without_changing_source():
 
     with pytest.raises(ValueError, match="DELIMITER directives"):
         format_sql(source)
+
+
+
+def test_risk_advisory_flags_server_control_and_table_maintenance_operations():
+    high_impact = (
+        "SET GLOBAL max_connections = 800",
+        "SET PERSIST max_connections = 800",
+        "SET @@GLOBAL.max_connections = 800",
+        "FLUSH PRIVILEGES",
+        "RESET PERSIST",
+        "PURGE BINARY LOGS BEFORE NOW()",
+        "KILL CONNECTION 42",
+        "LOCK TABLES invoices WRITE",
+        "RENAME TABLE invoices TO invoices_archive",
+        "ANALYZE TABLE invoices",
+        "OPTIMIZE TABLE invoices",
+        "REPAIR TABLE invoices",
+        "STOP REPLICA",
+        "START SLAVE",
+        "INSTALL PLUGIN example SONAME 'example.so'",
+        "UNINSTALL PLUGIN example",
+        "SHUTDOWN",
+    )
+
+    for statement in high_impact:
+        risk, message = classify_statement(statement)
+        assert risk == "high", f"{statement!r} was classified {risk}: {message}"
+
+
+def test_risk_advisory_does_not_promote_session_settings_or_transaction_start():
+    assert classify_statement("SET SESSION sql_mode = 'STRICT_ALL_TABLES'")[0] == "low"
+    assert classify_statement("START TRANSACTION")[0] == "low"
+    assert classify_statement("SELECT 'FLUSH PRIVILEGES'")[0] == "low"
