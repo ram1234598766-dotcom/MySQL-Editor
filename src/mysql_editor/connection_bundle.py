@@ -117,8 +117,15 @@ def _validated_profile_fields(profile: object) -> dict[str, Any]:
         profile, "default_schema", maximum=64, required=False
     )
     environment_value = _text_field(profile, "environment", maximum=32)
-    environment = normalize_profile_environment(environment_value, default="")
-    if environment not in PROFILE_ENVIRONMENTS:
+    environment = next(
+        (
+            allowed
+            for allowed in PROFILE_ENVIRONMENTS
+            if environment_value.casefold() == allowed.casefold()
+        ),
+        None,
+    )
+    if environment is None:
         raise ProfileBundleError(
             "Unknown connection environment. Use Unclassified, Development, Staging, or Production."
         )

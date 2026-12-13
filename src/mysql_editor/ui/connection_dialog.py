@@ -9,7 +9,6 @@ from PySide6.QtWidgets import (
     QLabel, QLineEdit, QMessageBox, QPushButton, QSpinBox, QVBoxLayout, QWidget,
 )
 from mysql_editor.connection_bundle import (
-    ProfileBundleError,
     read_connection_profile_bundle,
     write_connection_profile_bundle,
 )
@@ -377,7 +376,7 @@ class ConnectionDialog(QDialog):
         path, _ = QFileDialog.getSaveFileName(
             self,
             "Export MySQL connection profiles",
-            "mysql-editor-profiles.mysql-editor-profiles.json",
+            "mysql-editor-profiles.json",
             "MySQL Editor profiles (*.mysql-editor-profiles.json);;JSON files (*.json)",
         )
         if not path:
@@ -387,7 +386,7 @@ class ConnectionDialog(QDialog):
             destination = destination.with_name(destination.name + ".mysql-editor-profiles.json")
         try:
             write_connection_profile_bundle(destination, profiles)
-        except (OSError, ProfileBundleError, ValueError) as exc:
+        except (OSError, ValueError) as exc:
             QMessageBox.warning(
                 self,
                 "Profiles not exported",
@@ -422,7 +421,7 @@ class ConnectionDialog(QDialog):
                 path,
                 existing_names=[profile.name for profile in existing],
             )
-        except (OSError, ProfileBundleError, ValueError) as exc:
+        except (OSError, ValueError) as exc:
             QMessageBox.warning(
                 self,
                 "Profiles not imported",

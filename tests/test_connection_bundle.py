@@ -94,7 +94,7 @@ def test_import_renames_colliding_names_without_overwriting_existing_profiles():
         ({"port": 65536}, "port.*integer"),
         ({"read_timeout": 4}, "read_timeout.*integer"),
         ({"write_timeout": 3601}, "write_timeout.*integer"),
-        ({"host": "mysql.example.internal\\nmalicious"}, "control characters"),
+        ({"host": "mysql.example.internal\nmalicious"}, "control characters"),
         ({"username": ""}, "cannot be blank"),
     ],
 )
@@ -174,13 +174,15 @@ def test_file_round_trip_and_atomic_write_preserves_existing_destination(tmp_pat
 
 
 def test_repository_saves_profile_batch_atomically(tmp_path):
+    import sqlite3
+
     from mysql_editor.storage import LocalRepository
 
     repository = LocalRepository(tmp_path / "profiles.sqlite3")
     good = sample_profile(id="batch-good", name="Good")
     conflicting = sample_profile(id="batch-good", name="Conflicting")
     try:
-        with pytest.raises(Exception):
+        with pytest.raises(sqlite3.IntegrityError):
             repository.save_profiles([good, conflicting])
         assert repository.profiles() == []
         repository.save_profiles([good])
