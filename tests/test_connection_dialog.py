@@ -98,6 +98,7 @@ def test_save_profile_updates_metadata_and_uses_credential_store(dialog_context,
     assert saved.host == "db-new.example.test"
     assert credentials.passwords["analytics-profile"] == "sample-secret"
     assert dialog.profile.currentData() == "analytics-profile"
+    assert "[PRODUCTION]" in dialog.profile.currentText()
     assert dialog._profile_id == "analytics-profile"
 
 
