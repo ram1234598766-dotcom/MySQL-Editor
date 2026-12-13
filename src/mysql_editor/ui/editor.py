@@ -1268,7 +1268,9 @@ class SqlEditor(QPlainTextEdit):
             endpoint_locations.append((line_number, column))
 
         def absolute_position(line_number: int, column: int) -> int:
-            bounded_line = max(0, min(line_number, len(lines) - 1))
+            if line_number >= len(lines):
+                return sum(self._utf16_length(line) for line in lines) + len(lines) - 1
+            bounded_line = max(0, line_number)
             preceding = sum(self._utf16_length(line) + 1 for line in lines[:bounded_line])
             return preceding + min(max(0, column), self._utf16_length(lines[bounded_line]))
 
