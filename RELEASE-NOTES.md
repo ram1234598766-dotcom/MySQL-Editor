@@ -7,7 +7,7 @@
 
 ## Unreleased
 
-- **Customizable SQL dashboard:** Added a dedicated workspace dashboard with live connection, schema, open-tab and fetched-row metrics; quick actions; open-tab switching; and starter SQL templates that open in a new tab without executing. Users can reorder or hide cards, choose a two-column or single-column layout, and switch between compact and comfortable spacing. Dashboard preferences are stored locally.
+- **Realtime, integrated SQL dashboard:** The dashboard now refreshes local workspace state from editor, tab, schema, result, history and saved-query events. A worker-thread sampler reads an allowlist of MySQL global-status counters every 15 seconds when the worker is idle, with a visible sample timestamp and manual refresh. It never blocks the Qt UI thread and pauses while queries or other database tasks are active. Quick actions call the existing guarded Run/Format/connection/navigation methods; recent redacted history and saved snippets open directly in the SQL editor; and result/schema counts follow the active workspace. Cards remain reorderable and hideable, with two-column/single-column layouts and compact/comfortable spacing. Server counters are marked unavailable after sample failures or disconnection rather than retaining stale values.
 
 - **Schema Explorer quick filter:** Search loaded database, table, and view metadata by name or object type with a case-insensitive local filter. Filtering performs no database queries; expand a schema to load its objects before searching them.
 
