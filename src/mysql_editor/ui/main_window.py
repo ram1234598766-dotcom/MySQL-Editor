@@ -832,6 +832,9 @@ class MainWindow(QMainWindow):
         self.dashboard.action_requested.connect(self._handle_dashboard_action)
         self.dashboard.template_requested.connect(self._use_dashboard_template)
         self.dashboard.tab_requested.connect(self._focus_dashboard_tab)
+        self.dashboard.query_requested.connect(self._use_dashboard_template)
+        self.dashboard.saved_query_requested.connect(self._open_sql_path)
+        self.dashboard.refresh_metrics_requested.connect(self._request_dashboard_metrics)
         self.dashboard.customize_requested.connect(self.customize_dashboard)
         self.workspace_stack = QStackedWidget()
         self.workspace_stack.setObjectName("workspaceStack")
@@ -2689,6 +2692,7 @@ class MainWindow(QMainWindow):
         self.schema_refresh_button.setEnabled(False)
         self.status.setText("Refreshing schema metadata…")
         self._schema_request_id = self._dispatch("schema", {"schema": schema})
+        self._queue_dashboard_refresh()
 
     def _fill_schema_tree(self, result: dict):
         self.schema_tree.clear()
@@ -2746,6 +2750,7 @@ class MainWindow(QMainWindow):
             )
         self.status.setText(status)
         self._filter_schema_tree()
+        self._queue_dashboard_refresh()
 
     def _filter_schema_tree(self, value: str | None = None) -> None:
         """Filter loaded database/table/view items without issuing metadata queries."""
@@ -2905,6 +2910,7 @@ class MainWindow(QMainWindow):
         table_count = len(result.get("objects", []))
         self.status.setText(f"Loaded {table_count:,} table/view object(s) from schema {schema}.")
         self._filter_schema_tree()
+        self._queue_dashboard_refresh()
 
     def _update_all_editor_completions(self) -> None:
         for index in range(self.editors.count()):
@@ -3833,6 +3839,25 @@ class MainWindow(QMainWindow):
             return
         if result.get("connection_lost"):
             self._mark_connection_lost(str(result.get("error", "") or ""))
+        if action == "dashboard_metrics":
+            self._dashboard_metrics_pending = False
+            if result.get("ok"):
+                metrics = result.get("metrics")
+                self._dashboard_metrics = dict(metrics) if isinstance(metrics, dict) else {}
+                self.dashboard.update_server_metrics(
+                    self._dashboard_metrics,
+                    observed_at=str(result.get("observed_at", "") or ""),
+                    connected=self._connection_available,
+                )
+            elif not self._connection_available:
+                self.dashboard.update_server_metrics(connected=False)
+            else:
+                detail = sanitize_error_message(
+                    result.get("error"), fallback="MySQL did not return global status counters."
+                )
+                self.dashboard.update_server_metrics(error=detail)
+            self._refresh_dashboard()
+            return
         preview_rollback_rows = result.get("preview_rollback_rows") or []
         preview_restore_errors = result.get("preview_restore_errors") or []
         preview_invalidated_result_ids = result.get("preview_invalidated_result_ids") or []
@@ -4501,6 +4526,8 @@ class MainWindow(QMainWindow):
                     "Could not disconnect from MySQL. " + (detail or "The session may still be active.")
                 )
             self._sync_connection_controls()
+            self.dashboard.update_server_metrics(connected=False)
+            self._dashboard_metrics.clear()
             self._refresh_dashboard()
             return
         if action in {"commit", "rollback"}:
@@ -4632,6 +4659,7 @@ class MainWindow(QMainWindow):
             self._set_result_message(error)
             self.status.setText(error)
         self._refresh_dashboard()
+        QTimer.singleShot(350, self._request_dashboard_metrics)
 
     def _show_export_notification(self, result: dict, *, update_status: bool = True) -> None:
         """Show persistent, non-modal feedback without interrupting query work."""
@@ -5288,15 +5316,22 @@ class MainWindow(QMainWindow):
     def refresh_history(self):
         self.history_list.clear()
         if not self.repository.history_enabled():
+            self._dashboard_history_entries = []
             self.history_list.addItem("Query history is off. Enable it in Settings to opt in.")
+            self._queue_dashboard_refresh()
             return
-        for entry in self.repository.history():
+        history_entries = self.repository.history()
+        self._dashboard_history_entries = [
+            dict(entry) for entry in history_entries[:8]
+        ]
+        for entry in history_entries:
             item = QListWidgetItem(
                 f"{entry['created_at']} · {entry['status']} · {entry['duration_ms']} ms"
             )
             item.setData(Qt.ItemDataRole.UserRole, entry["sql_text"])
             item.setToolTip(entry["sql_text"])
             self.history_list.addItem(item)
+        self._queue_dashboard_refresh()
 
     def _history_selected(self, item):
         sql = item.data(Qt.ItemDataRole.UserRole)
@@ -5313,15 +5348,21 @@ class MainWindow(QMainWindow):
         try:
             paths = sorted(self._saved_root().glob("*.sql"), key=lambda p: p.name.casefold())
         except OSError as exc:
+            self._dashboard_saved_query_entries = []
             self.saved_list.addItem("Saved queries are unavailable.")
             self.saved_list.setToolTip(sanitize_error_message(exc))
+            self._queue_dashboard_refresh()
             return
+        self._dashboard_saved_query_entries = [
+            {"name": path.name, "path": str(path)} for path in paths
+        ]
         for path in paths:
             item = QListWidgetItem(path.name)
             item.setData(Qt.ItemDataRole.UserRole, str(path))
             self.saved_list.addItem(item)
         if self.saved_list.count() == 0:
             self.saved_list.addItem("Save a query snippet to see it here.")
+        self._queue_dashboard_refresh()
 
     def _open_sql_path(self, path: str | Path) -> bool:
         source_path = Path(path)
@@ -5882,7 +5923,9 @@ class MainWindow(QMainWindow):
         self.connection_details.setAccessibleName("Active MySQL connection details")
         self.connection_details.setAccessibleDescription(details)
         self._sync_connection_controls()
+        self.dashboard.set_metrics_pending()
         self._refresh_dashboard()
+        QTimer.singleShot(500, self._request_dashboard_metrics)
 
     def show_safety_info(self):
         QMessageBox.information(
@@ -5943,6 +5986,8 @@ class MainWindow(QMainWindow):
         self._settings.setValue("ui/windowGeometry", self.saveGeometry())
         self._settings.setValue("ui/mainSplitterSizes", self.main_split.sizes())
         self._settings.setValue("ui/editorResultsSplitterSizes", self.editor_results_split.sizes())
+        self._dashboard_metrics_timer.stop()
+        self._dashboard_ui_refresh_timer.stop()
         self._settings.setValue("ui/inspectorTab", self.inspector_tabs.currentIndex())
         self._settings.sync()
         self.worker.submit("disconnect", {})
