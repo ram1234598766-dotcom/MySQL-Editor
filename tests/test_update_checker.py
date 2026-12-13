@@ -169,3 +169,22 @@ def test_http_failure_does_not_expose_raw_response_or_secrets():
     assert result.status == "error"
     assert "HTTP error" in result.detail
     assert "503" not in result.detail
+
+
+def test_redirect_handler_refuses_all_redirect_targets():
+    from urllib.request import Request
+
+    from mysql_editor.update_checker import _RejectRedirectHandler
+
+    handler = _RejectRedirectHandler()
+    request = Request(LATEST_RELEASE_API_URL)
+    redirected = handler.redirect_request(
+        request,
+        BytesIO(b""),
+        302,
+        "Found",
+        {},
+        "https://attacker.example/collect",
+    )
+
+    assert redirected is None
