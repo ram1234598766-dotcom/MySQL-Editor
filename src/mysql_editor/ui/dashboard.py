@@ -29,6 +29,7 @@ CARD_LABELS = {
     "quick_actions": "Quick actions",
     "connection": "Connection details",
     "workspace_context": "Workspace context",
+    "results": "Query result sets",
     "open_tabs": "Open SQL tabs",
     "recent_history": "Recent query history",
     "saved_queries": "Saved queries",
@@ -37,7 +38,7 @@ CARD_LABELS = {
 DEFAULT_DASHBOARD_PREFERENCES = {
     "order": [
         "overview", "server_metrics", "quick_actions", "connection",
-        "workspace_context", "open_tabs", "recent_history", "saved_queries",
+        "workspace_context", "results", "open_tabs", "recent_history", "saved_queries",
         "starter_queries",
     ],
     "visible": list(CARD_LABELS),
@@ -112,6 +113,7 @@ class DashboardWidget(QWidget):
     query_requested = Signal(str)
     saved_query_requested = Signal(str)
     refresh_metrics_requested = Signal()
+    result_requested = Signal(int)
     customize_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None):
@@ -215,6 +217,7 @@ class DashboardWidget(QWidget):
         self._build_quick_actions_card()
         self._build_connection_card()
         self._build_workspace_context_card()
+        self._build_results_card()
         self._build_open_tabs_card()
         self._build_recent_history_card()
         self._build_saved_queries_card()
@@ -284,6 +287,7 @@ class DashboardWidget(QWidget):
             ("result_sets", "Current result sets"),
             ("history_items", "Saved history entries"),
             ("saved_items", "Saved SQL snippets"),
+            ("transaction", "Transaction state"),
         )
         for key, caption in fields:
             row = QHBoxLayout()
@@ -298,6 +302,23 @@ class DashboardWidget(QWidget):
             row.addWidget(value)
             layout.addLayout(row)
             self.workspace_values[key] = value
+
+    def _build_results_card(self) -> None:
+        _frame, layout = self._make_card(
+            "results", "Query result sets",
+            "Switch between the result sets from the most recent script without rerunning SQL.",
+        )
+        self.results_list = QListWidget()
+        self.results_list.setObjectName("dashboardOpenTabs")
+        self.results_list.setAccessibleName("Current query result sets")
+        self.results_list.setMaximumHeight(190)
+        self.results_list.itemActivated.connect(self._activate_result_item)
+        layout.addWidget(self.results_list)
+
+    def _activate_result_item(self, item: QListWidgetItem) -> None:
+        index = item.data(Qt.ItemDataRole.UserRole)
+        if isinstance(index, int):
+            self.result_requested.emit(index)
 
     def _build_recent_history_card(self) -> None:
         _frame, layout = self._make_card(
@@ -394,6 +415,8 @@ class DashboardWidget(QWidget):
             ("schema", "Browse schema", False),
             ("history", "Query history", False),
             ("saved", "Saved queries", False),
+            ("commit", "Commit transaction", False),
+            ("rollback", "Rollback transaction", False),
         )
         for position, (key, label, primary) in enumerate(actions):
             grid.addWidget(self._make_action_button(key, label, primary), position // 2, position % 2)
@@ -632,6 +655,34 @@ class DashboardWidget(QWidget):
         }
         for key, value in workspace_fields.items():
             self.workspace_values[key].setText(value)
+
+        transaction_open = bool(snapshot.get("transaction_open"))
+        self.workspace_values["transaction"].setText(
+            "Open · Commit or Rollback available" if transaction_open else "No open transaction"
+        )
+        for key in ("commit", "rollback"):
+            self.action_buttons[key].setEnabled(transaction_open)
+
+        self.results_list.clear()
+        results = snapshot.get("results", [])
+        if not isinstance(results, list) or not results:
+            item = QListWidgetItem("No query result sets yet.")
+            item.setFlags(Qt.ItemFlag.NoItemFlags)
+            self.results_list.addItem(item)
+        else:
+            for index, entry in enumerate(results):
+                if not isinstance(entry, dict):
+                    continue
+                label = str(entry.get("label", f"Result {index + 1}"))
+                rows = max(0, int(entry.get("row_count", 0) or 0))
+                kind = str(entry.get("kind", "rows")).casefold()
+                item = QListWidgetItem(f"{index + 1:02d}   {label} · {rows:,} row(s)")
+                item.setData(Qt.ItemDataRole.UserRole, index)
+                item.setToolTip(
+                    "Select this cached result set in the Results grid; SQL is not rerun."
+                    if kind != "error" else "Open this script error result."
+                )
+                self.results_list.addItem(item)
 
         self.open_tabs_list.clear()
         if not tabs:
