@@ -462,7 +462,7 @@ class SqlEditor(QPlainTextEdit):
             "Write MySQL queries here. Press Ctrl+Space to open completion and Ctrl+/ to toggle "
             "MySQL line comments on the current line or selected lines. Use Alt+Up/Down to move "
             "lines, Ctrl+Shift+D to duplicate lines, Tab/Shift+Tab to indent or outdent selected "
-            "lines, and Enter to preserve indentation. Matching brackets are highlighted."
+            "lines, and Enter to preserve indentation. matching brackets are highlighted."
         )
         self.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
         font = QFont("Cascadia Code")
@@ -1343,7 +1343,7 @@ class SqlEditor(QPlainTextEdit):
             removed = removed_by_line.get(line_number, 0)
             return max(0, column - removed)
 
-        self._replace_lines_preserving_cursor(updated, lambda line: line, map_column)
+        self._replace_lines_preserving_cursor(updated, lambda line, _column: line, map_column)
         return True
 
     def duplicate_lines(self) -> bool:
