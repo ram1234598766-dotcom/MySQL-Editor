@@ -15,7 +15,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QCompleter, QPlainTextEdit, QTextEdit, QWidget
 
-from mysql_editor.core import iter_statement_spans
+from mysql_editor.core import iter_statement_spans, statement_span_at
 from mysql_editor.ui.preferences import normalize_tab_width
 from mysql_editor.ui.theme import EDITOR_PALETTES, resolve_theme
 
@@ -479,9 +479,10 @@ class SqlEditor(QPlainTextEdit):
             "Write MySQL queries here. Press Ctrl+Space to open completion and Ctrl+/ to toggle "
             "MySQL line comments on the current line or selected lines. Use Alt+Up/Down to move "
             "lines, Ctrl+Shift+D to duplicate lines, Tab/Shift+Tab to indent or outdent selected "
-            "lines, Ctrl+G to go to a line/column, F6/Shift+F6 to navigate SQL statements, "
-            "and Ctrl+F2/F2/Shift+F2 to manage bookmarks. Click the line-number gutter to toggle "
-            "a bookmark. Enter preserves indentation; matching brackets are highlighted."
+            "lines, Ctrl+G to go to a line/column, Ctrl+Shift+Space to select the current SQL "
+            "statement, F6/Shift+F6 to navigate SQL statements, and Ctrl+F2/F2/Shift+F2 to manage "
+            "bookmarks. Click the line-number gutter to toggle a bookmark. Enter preserves "
+            "indentation; matching brackets are highlighted."
         )
         self.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
         font = QFont("Cascadia Code")
@@ -1429,6 +1430,33 @@ class SqlEditor(QPlainTextEdit):
             QTextCursor.MoveMode.KeepAnchor,
         )
         self.setTextCursor(restored)
+        self.ensureCursorVisible()
+        self.highlight_current_line()
+        return True
+
+    def select_current_statement(self) -> bool:
+        """Select the SQL statement under the caret without executing or editing it.
+
+        Statement boundaries come from the shared MySQL script scanner. The selected
+        range excludes the active delimiter but includes comments attached to that
+        statement. Returns False when no statement is associated with the caret.
+        Malformed DELIMITER directives raise the script parser's ValueError subtype.
+        """
+        source = self.toPlainText()
+        python_position = _python_index_from_utf16(
+            source,
+            self.textCursor().position(),
+        )
+        span = statement_span_at(source, python_position)
+        if span is None:
+            return False
+
+        start = _qt_position_from_python_index(source, span.start)
+        end = _qt_position_from_python_index(source, span.end)
+        cursor = QTextCursor(self.document())
+        cursor.setPosition(start)
+        cursor.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
+        self.setTextCursor(cursor)
         self.ensureCursorVisible()
         self.highlight_current_line()
         return True

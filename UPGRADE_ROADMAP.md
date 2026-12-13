@@ -279,6 +279,7 @@ Tasks, in priority order:
 4. Support bracket/parenthesis matching, smarter indentation and safe auto-pairing only if it can be regression-tested without disrupting strings/comments or pasted blocks.
 - [x] Add keyboard-first block editing: indent/outdent selected lines, duplicate current/selected lines, and move current/selected lines up/down. Preserve UTF-16 cursor positions, selection orientation, one-step undo, and boundary no-op behavior.
 - [x] Add Go to Line / Column navigation and previous/next SQL statement commands. Use one-based coordinates, clamp columns to line bounds, navigate with the same DELIMITER-aware statement scanner as execution, and fail visibly on malformed directives.
+- [x] Add a parser-consistent Select Current SQL Statement command. Share statement-span lookup with execution, exclude the active delimiter, preserve Unicode offsets, and fail closed on malformed client directives.
 - [x] Add per-query-tab SQL bookmarks with clickable gutter markers, Ctrl+F2 toggle, F2/Shift+F2 navigation, and QTextCursor-based positions that track document edits.
 5. Replace simplistic Find/Replace prompts with a compact, keyboard-accessible find bar, match count, next/previous and case-sensitivity controls.
 6. Improve the editor status surface with line/column, current selection length, file dirty state and a clear active-connection indicator.
