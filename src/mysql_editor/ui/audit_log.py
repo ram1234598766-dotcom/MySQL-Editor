@@ -25,6 +25,16 @@ from PySide6.QtWidgets import (
 )
 
 
+def csv_safe_cell(value: Any) -> Any:
+    """Neutralize spreadsheet formula prefixes in user-controlled CSV text fields."""
+    if not isinstance(value, str):
+        return value
+    leading_trimmed = value.lstrip()
+    if value.startswith(("\\t", "\\r")) or leading_trimmed[:1] in {"=", "+", "-", "@"}:
+        return "'" + value
+    return value
+
+
 AUDIT_COLUMNS = (
     ("id", "Event"),
     ("occurred_at", "Time (UTC)"),
@@ -195,7 +205,7 @@ class ExecutionAuditDialog(QDialog):
                             value = f"{value}/{event.get('statement_count', 1)}"
                         elif key == "affected_rows" and value is None:
                             value = ""
-                        values.append(value if value is not None else "")
+                        values.append(csv_safe_cell(value if value is not None else ""))
                     writer.writerow(values)
                 handle.flush()
                 os.fsync(handle.fileno())
