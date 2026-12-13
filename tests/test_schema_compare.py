@@ -296,8 +296,22 @@ def test_foreign_key_rule_changes_are_explicit_in_structural_diff():
             "delete_rule": "RESTRICT",
         }],
     }
-    diff = compare_table_structure(source, target)
+    diff = compare_table_structure(
+        source, target, source_schema="source", target_schema="target"
+    )
     assert diff["foreign_keys"]["changed"][0]["fields"] == ["update_rule"]
+
+    equivalent_target = {
+        **target,
+        "foreign_keys": [{
+            **target["foreign_keys"][0],
+            "update_rule": "CASCADE",
+        }],
+    }
+    equivalent = compare_table_structure(
+        source, equivalent_target, source_schema="source", target_schema="target"
+    )
+    assert equivalent["foreign_keys"]["changed"] == []
 
 
 def test_create_table_rewrite_qualifies_only_real_reference_clauses():

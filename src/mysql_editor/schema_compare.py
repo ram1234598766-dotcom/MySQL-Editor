@@ -274,10 +274,36 @@ def _compare_named_records(
     return {"added": added, "removed": removed, "changed": changed}
 
 
-def compare_table_structure(source_structure: object, target_structure: object) -> dict[str, Any]:
+def compare_table_structure(
+    source_structure: object,
+    target_structure: object,
+    *,
+    source_schema: str = "",
+    target_schema: str = "",
+) -> dict[str, Any]:
     """Compare normalized column, index, and FK metadata without generating ALTER SQL."""
     if not isinstance(source_structure, Mapping) or not isinstance(target_structure, Mapping):
         return {}
+
+    source_foreign_keys = source_structure.get("foreign_keys")
+    if (
+        source_schema
+        and target_schema
+        and isinstance(source_foreign_keys, Sequence)
+        and not isinstance(source_foreign_keys, (str, bytes))
+    ):
+        normalized_foreign_keys: list[Any] = []
+        for item in source_foreign_keys:
+            if not isinstance(item, Mapping):
+                normalized_foreign_keys.append(item)
+                continue
+            normalized = dict(item)
+            referenced_schema = str(normalized.get("referenced_schema") or "")
+            if referenced_schema.casefold() == source_schema.casefold():
+                normalized["referenced_schema"] = target_schema
+            normalized_foreign_keys.append(normalized)
+        source_foreign_keys = normalized_foreign_keys
+
     return {
         "columns": _compare_named_records(
             source_structure.get("columns"), target_structure.get("columns"), _COLUMN_FIELDS
@@ -286,7 +312,7 @@ def compare_table_structure(source_structure: object, target_structure: object) 
             source_structure.get("indexes"), target_structure.get("indexes"), _INDEX_FIELDS
         ),
         "foreign_keys": _compare_named_records(
-            source_structure.get("foreign_keys"),
+            source_foreign_keys,
             target_structure.get("foreign_keys"),
             _FOREIGN_KEY_FIELDS,
         ),
@@ -469,7 +495,10 @@ def compare_schema_object_maps(
             detail = "Definitions differ. Review the complete DDL diff; no ALTER or DROP is generated."
             if source_type == "BASE TABLE":
                 structure_diff = compare_table_structure(
-                    (source or {}).get("structure"), (target or {}).get("structure")
+                    (source or {}).get("structure"),
+                    (target or {}).get("structure"),
+                    source_schema=source_schema,
+                    target_schema=target_schema,
                 )
                 if structure_diff:
                     risk = assess_structure_risk(structure_diff)
