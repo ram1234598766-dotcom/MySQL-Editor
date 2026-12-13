@@ -204,7 +204,14 @@ def split_sql_statements(source: str) -> list[str]:
     return [span.sql for span in iter_statement_spans(source)]
 
 
-def _span_at_cursor(source: str, cursor_position: int) -> StatementSpan | None:
+def statement_span_at(source: str, cursor_position: int) -> StatementSpan | None:
+    """Return the parser-defined statement span under a Python string offset.
+
+    Offsets are Python character indices, matching StatementSpan.start/end. The
+    cursor may sit inside a statement, on its delimiter, or in adjacent whitespace
+    after it; whitespace after a statement keeps the previous statement active.
+    DELIMITER directives and malformed script handling are shared with execution.
+    """
     spans = list(iter_statement_spans(source))
     for span in spans:
         if span.start <= cursor_position <= span.end:
@@ -218,15 +225,20 @@ def _span_at_cursor(source: str, cursor_position: int) -> StatementSpan | None:
     return None
 
 
+def _span_at_cursor(source: str, cursor_position: int) -> StatementSpan | None:
+    """Backward-compatible private alias for statement_span_at."""
+    return statement_span_at(source, cursor_position)
+
+
 def current_statement(source: str, cursor_position: int) -> str:
     """Return the statement under the cursor without client delimiter directives."""
-    span = _span_at_cursor(source, cursor_position)
+    span = statement_span_at(source, cursor_position)
     return span.sql if span is not None else ""
 
 
 def current_statement_source(source: str, cursor_position: int) -> str:
     """Return the statement under the cursor with the delimiter context needed to execute it."""
-    span = _span_at_cursor(source, cursor_position)
+    span = statement_span_at(source, cursor_position)
     if span is None:
         return ""
     if span.active_delimiter is not None:
