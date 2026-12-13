@@ -908,3 +908,10 @@ Regression tests cover current-line comment/uncomment, selected multi-line block
 
 Automated Qt regression coverage verifies table-name filtering, view-type filtering, restoring all nodes when the filter is cleared, parent visibility for matching objects in a non-active schema, database-name matching, and the absence of worker/database requests during filtering.
 
+
+
+### Dashboard and workspace personalization — 13 December 2026
+
+**Implementation on branch `feat/customizable-dashboard`:** add a native Dashboard workspace page without replacing or resetting the SQL Editor. The dashboard reports the active connection state, selected schema, open query tabs, fetched rows, MySQL version, TLS policy, and last-query timing from existing local session state. Quick actions reuse the existing guarded navigation and connection flows. Starter templates create a new SQL tab and never submit SQL automatically.
+
+Dashboard customization is local and persisted with QSettings. Users can reorder and hide dashboard cards, choose a balanced two-column or focused single-column layout, and switch between comfortable and compact spacing. The dashboard inherits the shared dark/light/system design tokens and keeps credentials out of its display. Automated tests cover preference normalization, dashboard signals, template non-execution, and MainWindow navigation. Full CI and Windows visual QA remain release gates.
