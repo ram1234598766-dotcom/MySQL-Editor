@@ -439,6 +439,12 @@ class DatabaseWorker(QThread):
             raise ValueError(
                 "Unknown MySQL TLS policy. Choose Automatic TLS, Verify server identity, or Disabled."
             )
+        environment = str(config.get("environment", "Unclassified") or "").strip().casefold()
+        if environment == "production" and tls_mode != "Verify server identity":
+            raise ValueError(
+                "Production connection profiles require Verify server identity TLS. "
+                "Choose a trusted CA certificate when the server uses a private authority."
+            )
 
         options = {
             "host": host,
