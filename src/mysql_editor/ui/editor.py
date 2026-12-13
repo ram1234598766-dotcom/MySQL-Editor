@@ -1242,16 +1242,22 @@ class SqlEditor(QPlainTextEdit):
         return sum(2 if ord(character) > 0xFFFF else 1 for character in value)
 
     def _selected_line_bounds(self) -> tuple[int, int]:
-        """Return inclusive document block numbers touched by the active selection."""
+        """Return inclusive document blocks touched by the active selection.
+
+        When a selection ends at column zero of a later block, that block is
+        only the exclusive boundary; the preceding block is the last selected line.
+        """
         cursor = self.textCursor()
-        start_position = cursor.selectionStart() if cursor.hasSelection() else cursor.position()
-        end_position = (
-            max(start_position, cursor.selectionEnd() - 1)
-            if cursor.hasSelection()
-            else cursor.position()
-        )
-        first = self.document().findBlock(start_position)
-        last = self.document().findBlock(end_position)
+        if not cursor.hasSelection():
+            block = self.document().findBlock(cursor.position())
+            return block.blockNumber(), block.blockNumber()
+
+        first = self.document().findBlock(cursor.selectionStart())
+        last = self.document().findBlock(cursor.selectionEnd())
+        if last.isValid() and cursor.selectionEnd() == last.position():
+            previous = last.previous()
+            if previous.isValid():
+                last = previous
         return first.blockNumber(), last.blockNumber()
 
     def _replace_lines_preserving_cursor(
@@ -1316,7 +1322,11 @@ class SqlEditor(QPlainTextEdit):
             updated[line_number] = prefix + updated[line_number]
 
         def map_column(line_number: int, column: int) -> int:
-            return column + len(prefix) if start <= line_number <= end else column
+            # A selection anchored at column zero should continue to include the
+            # newly inserted indentation, rather than jumping past the prefix.
+            if start <= line_number <= end and column > 0:
+                return column + len(prefix)
+            return column
 
         self._replace_lines_preserving_cursor(updated, lambda line, _column: line, map_column)
         return True
