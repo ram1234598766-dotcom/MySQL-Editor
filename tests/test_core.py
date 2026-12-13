@@ -497,3 +497,14 @@ def test_risk_advisory_does_not_promote_unrelated_session_settings_or_quoted_wor
     assert classify_statement("START TRANSACTION")[0] == "low"
     assert classify_statement("SELECT 'EXECUTE dangerous_stmt'")[0] == "low"
     assert classify_statement("SELECT 'ALTER USER' /* SET ROLE ALL */")[0] == "low"
+
+def test_risk_advisory_fails_closed_on_unknown_sql_commands():
+    for statement in ("FOOBAR do_something", "BACKUP DATABASE app", "???"):
+        risk, message = classify_statement(statement)
+        assert risk == "high"
+        assert "cannot safely determine" in message
+
+
+def test_risk_advisory_keeps_common_read_only_commands_low_risk():
+    for statement in ("SHOW GLOBAL STATUS", "DESCRIBE users", "USE app_db", "SELECT 1"):
+        assert classify_statement(statement)[0] == "low"
