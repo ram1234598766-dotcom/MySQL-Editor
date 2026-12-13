@@ -954,3 +954,15 @@ A new [TEAM-OPERATIONS.md](TEAM-OPERATIONS.md) guide documents recommended least
 - Added regression coverage for invalid TLS policy, missing CA files, bad ports/timeouts, Production strict-TLS enforcement, administrative SQL classification, and visible environment state.
 
 **Limitations:** TLS enforcement is local to this client. It does not configure server certificates, network policy, MySQL grants, account roles, or external approval workflows. The SQL classifier is heuristic and remains incomplete. Full Python/MySQL CI, dependency audit, Windows Qt/packaging checks, and physical Windows TLS verification remain release gates.
+
+
+
+### Read-only schema comparison and migration review — 13 December 2026
+
+**Implementation on branch `feat/customizable-dashboard`:** add same-server schema comparison from the Query menu. The worker reads visible schema names, object types, and SHOW CREATE TABLE/VIEW definitions on its existing connection; it does not switch the active schema or read table data. A bounded comparison reports source-only, destination-only, changed, type-changed, and identical objects. Definition normalization ignores the table-option AUTO_INCREMENT counter only in the engine/table-options clause.
+
+The result dialog provides per-object definition diffs and a review-only SQL draft. The draft contains CREATE TABLE statements only for source-only base tables. Changed objects receive diffs but no automatic ALTER; destination-only objects are preserved; views are excluded from automatic generation because their DEFINER and SQL SECURITY context needs operator review. There are no DROP statements, data-copy operations, or automatic SQL execution. The comparison is limited to 500 objects per schema and 8 MiB of combined DDL metadata.
+
+Regression tests cover identifier validation/quoting, definition normalization, source/destination object classifications, conservative migration generation, connection-worker read-only query behavior, same-schema rejection, and object limits. Full CI and physical Windows validation remain release gates.
+
+**Known scope:** same active MySQL server only; table/view definitions only. The tool does not currently generate column/index ALTER plans, compare routines/triggers/events/grants, infer foreign-key dependency order, migrate table data, or enforce deployment approval. Review generated SQL and deploy using the organization's existing change-management process.

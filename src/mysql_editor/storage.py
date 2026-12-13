@@ -82,7 +82,7 @@ class LocalRepository:
 
     def _migrate(self) -> None:
         version = self._db.execute("PRAGMA user_version").fetchone()[0]
-        if version > 3:
+        if version > 2:
             raise RuntimeError("The settings database was created by a newer MySQL Editor version.")
         if version < 1:
             with self._db:
@@ -118,28 +118,6 @@ class LocalRepository:
                     "DEFAULT 'Unclassified'"
                 )
                 self._db.execute("PRAGMA user_version=2")
-        if version < 3:
-            with self._db:
-                self._db.executescript("""
-                    CREATE TABLE IF NOT EXISTS execution_audit (
-                        id INTEGER PRIMARY KEY AUTOINCREMENT,
-                        occurred_at TEXT NOT NULL,
-                        profile_name TEXT NOT NULL,
-                        environment TEXT NOT NULL,
-                        schema_name TEXT NOT NULL DEFAULT '',
-                        statement_index INTEGER NOT NULL,
-                        statement_count INTEGER NOT NULL,
-                        risk_level TEXT NOT NULL,
-                        outcome TEXT NOT NULL,
-                        duration_ms INTEGER NOT NULL,
-                        rows_fetched INTEGER NOT NULL DEFAULT 0,
-                        affected_rows INTEGER,
-                        warning_count INTEGER NOT NULL DEFAULT 0
-                    );
-                    CREATE INDEX IF NOT EXISTS execution_audit_occurred_idx
-                        ON execution_audit(occurred_at DESC, id DESC);
-                    PRAGMA user_version=3;
-                """)
 
     def close(self) -> None:
         self._db.close()
@@ -236,92 +214,6 @@ class LocalRepository:
             "ORDER BY id DESC LIMIT ?", (max(1, min(limit, 500)),)
         ).fetchall()
         return [dict(row) for row in rows]
-
-    def add_audit_events(
-        self,
-        profile_name: str,
-        environment: str,
-        schema_name: str,
-        events: list[dict[str, Any]],
-    ) -> None:
-        """Persist bounded execution metadata only; never accept SQL or result payloads."""
-        if not isinstance(events, list) or not events:
-            return
-
-        safe_profile = str(profile_name or "Connection").strip()[:120] or "Connection"
-        safe_environment = normalize_profile_environment(environment)
-        safe_schema = str(schema_name or "").strip()[:128]
-        allowed_risks = {"low", "medium", "high", "unknown"}
-        allowed_outcomes = {"success", "failed", "interrupted"}
-        now = datetime.now(UTC).isoformat(timespec="milliseconds")
-        rows: list[tuple[Any, ...]] = []
-
-        def bounded_integer(value: object, default: int = 0) -> int:
-            if isinstance(value, bool):
-                return default
-            try:
-                parsed = int(value)
-            except (TypeError, ValueError, OverflowError):
-                return default
-            return min(max(parsed, 0), 9_000_000_000_000_000)
-
-        # Retain the newest records from unusually large multi-statement scripts.
-        for event in events[-2000:]:
-            if not isinstance(event, dict):
-                continue
-            statement_count = max(1, bounded_integer(event.get("statement_count"), 1))
-            statement_index = min(
-                statement_count,
-                max(1, bounded_integer(event.get("statement_index"), 1)),
-            )
-            raw_risk = str(event.get("risk_level", "unknown") or "unknown").casefold()
-            risk_level = raw_risk if raw_risk in allowed_risks else "unknown"
-            raw_outcome = str(event.get("status", "failed") or "failed").casefold()
-            outcome = raw_outcome if raw_outcome in allowed_outcomes else "failed"
-            raw_affected = event.get("affected_rows")
-            affected_rows = None if raw_affected is None else bounded_integer(raw_affected)
-            rows.append((
-                now, safe_profile, safe_environment, safe_schema,
-                statement_index, statement_count, risk_level, outcome,
-                bounded_integer(event.get("duration_ms")),
-                bounded_integer(event.get("rows_fetched")),
-                affected_rows,
-                bounded_integer(event.get("warning_count")),
-            ))
-
-        if not rows:
-            return
-        with self._db:
-            self._db.executemany(
-                "INSERT INTO execution_audit "
-                "(occurred_at,profile_name,environment,schema_name,statement_index,"
-                "statement_count,risk_level,outcome,duration_ms,rows_fetched,affected_rows,warning_count) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-                rows,
-            )
-            self._db.execute(
-                "DELETE FROM execution_audit WHERE id NOT IN "
-                "(SELECT id FROM execution_audit ORDER BY id DESC LIMIT 2000)"
-            )
-
-    def audit_events(self, limit: int = 2000) -> list[dict[str, Any]]:
-        """Return recent local execution metadata, newest first."""
-        try:
-            bounded_limit = max(1, min(int(limit), 2000))
-        except (TypeError, ValueError, OverflowError):
-            bounded_limit = 500
-        rows = self._db.execute(
-            "SELECT id,occurred_at,profile_name,environment,schema_name,statement_index,"
-            "statement_count,risk_level,outcome,duration_ms,rows_fetched,affected_rows,warning_count "
-            "FROM execution_audit ORDER BY id DESC LIMIT ?",
-            (bounded_limit,),
-        ).fetchall()
-        return [dict(row) for row in rows]
-
-    def clear_audit_events(self) -> None:
-        """Delete all local execution-audit metadata."""
-        with self._db:
-            self._db.execute("DELETE FROM execution_audit")
 
 class MasterPasswordStore:
     """Argon2id verifier; the actual passphrase is never persisted."""

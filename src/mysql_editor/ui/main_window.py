@@ -50,6 +50,10 @@ from mysql_editor.ui.preferences import (
 from mysql_editor.ui.query_lifecycle import classify_query_outcome
 from mysql_editor.ui.schema_tools import qualified_identifier, schema_status_message, select_preview_sql
 from mysql_editor.ui.schema_inspector import SchemaObjectInspectorDialog
+from mysql_editor.ui.schema_compare_dialog import (
+    SchemaCompareSelectionDialog,
+    SchemaComparisonResultsDialog,
+)
 from mysql_editor.ui.cell_editor import EditTableCellDialog
 from mysql_editor.ui.audit_log import ExecutionAuditDialog
 from mysql_editor.ui.explain_plan import ExplainPlanDialog, ExplainPlanError, extract_explain_json
@@ -1012,6 +1016,8 @@ class MainWindow(QMainWindow):
         self._action(query_menu, "Next SQL statement", "F6", lambda: self.navigate_sql_statement(1))
         self._action(query_menu, "Format SQL", "Ctrl+Shift+F", self.format_current_sql)
         self._action(query_menu, "Explain SELECT", "", self.explain_query)
+        query_menu.addSeparator()
+        self._action(query_menu, "Compare schemas…", "", self.compare_schemas)
         self._action(query_menu, "Refresh schema", "F5", self.refresh_schema)
         view_menu = self.menuBar().addMenu("&View")
         self._action(view_menu, "Increase SQL editor font", "Ctrl+Plus", self.increase_editor_font)
@@ -1424,7 +1430,7 @@ class MainWindow(QMainWindow):
         connection_actions = {
             "query", "schema", "schema_objects", "table_preview", "table_preview_page",
             "inspect_schema_object", "update_table_cell", "use_schema", "commit", "rollback",
-            "disconnect", "dashboard_metrics",
+            "disconnect", "dashboard_metrics", "compare_schemas",
         }
         return any(
             action in connection_actions
@@ -1434,8 +1440,8 @@ class MainWindow(QMainWindow):
     def _dispatch(self, action: str, payload: dict, context: dict | None = None):
         database_actions = {
             "query", "schema", "schema_objects", "table_preview", "table_preview_page",
-            "inspect_schema_object", "update_table_cell", "use_schema", "commit", "rollback",
-            "dashboard_metrics",
+            "inspect_schema_object", "compare_schemas", "update_table_cell",
+            "use_schema", "commit", "rollback", "dashboard_metrics",
         }
         if action in database_actions and (
             not self._connection_available or self._disconnect_pending
@@ -3780,6 +3786,65 @@ class MainWindow(QMainWindow):
             "Review it before execution."
         )
 
+    def compare_schemas(self) -> None:
+        """Compare two visible schemas on the current connection without writing to MySQL."""
+        if not self._connection_available or self._disconnect_pending:
+            QMessageBox.information(
+                self,
+                "Compare schemas",
+                "Connect to a MySQL server before comparing schemas.",
+            )
+            return
+        schemas = sorted(self._schema_databases, key=str.casefold)
+        if len(schemas) < 2:
+            QMessageBox.information(
+                self,
+                "Compare schemas",
+                "At least two visible schemas are required. Refresh Schema Explorer and check "
+                "that the MySQL account can see both schemas.",
+            )
+            return
+        dialog = SchemaCompareSelectionDialog(
+            schemas,
+            active_schema=self._active_schema_name,
+            parent=self,
+        )
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        source_schema = dialog.source_schema
+        target_schema = dialog.target_schema
+        self.status.setText(
+            f"Comparing {source_schema!r} with {target_schema!r} · reading metadata only…"
+        )
+        self._dispatch(
+            "compare_schemas",
+            {
+                "source_schema": source_schema,
+                "target_schema": target_schema,
+            },
+            {
+                "source_schema": source_schema,
+                "target_schema": target_schema,
+            },
+        )
+
+    def _open_schema_migration_draft(self, migration_sql: str) -> None:
+        """Open generated CREATE statements in a new editor tab; never execute them."""
+        script = str(migration_sql or "").strip()
+        if not script:
+            return
+        self.new_query_tab(script + "\n")
+        self._set_workspace_nav("SQL Editor")
+        editor = self._current_editor()
+        if editor is not None:
+            editor.document().setModified(True)
+            self._update_tab_title(editor)
+            editor.setFocus()
+        self.status.setText(
+            "Schema migration draft opened in a new SQL tab. Review it and object dependencies; "
+            "nothing was sent to MySQL."
+        )
+
     def _inspect_schema_object(self, schema: str, table: str, object_type: str = "") -> None:
         if not schema or not table:
             return
@@ -4512,6 +4577,38 @@ class MainWindow(QMainWindow):
                 )
             self._set_result_controls()
             self._refresh_dashboard()
+            return
+        if action == "compare_schemas":
+            if not result.get("ok"):
+                detail = sanitize_error_message(
+                    result.get("error"),
+                    fallback="MySQL could not complete the schema comparison.",
+                )
+                self.status.setText(f"Schema comparison failed · {detail}")
+                warning = QMessageBox(self)
+                warning.setIcon(QMessageBox.Icon.Warning)
+                warning.setWindowTitle("Schema comparison")
+                warning.setTextFormat(Qt.TextFormat.PlainText)
+                warning.setText(detail)
+                warning.exec()
+                return
+            dialog = SchemaComparisonResultsDialog(result, self)
+            dialog.open_migration_requested.connect(self._open_schema_migration_draft)
+            dialog_result = dialog.exec()
+            if dialog_result == QDialog.DialogCode.Accepted:
+                self.status.setText(
+                    "Schema migration draft opened in a new SQL tab. "
+                    "Review it before use; nothing was sent to MySQL."
+                )
+            else:
+                counts = result.get("counts") or {}
+                self.status.setText(
+                    "Schema comparison ready · "
+                    f"{int(counts.get('source_only', 0)):,} source-only · "
+                    f"{int(counts.get('changed', 0)):,} changed · "
+                    f"{int(counts.get('target_only', 0)):,} destination-only. "
+                    "No schema objects were changed."
+                )
             return
         if action == "inspect_schema_object":
             schema = str(context.get("schema") or result.get("schema") or "")

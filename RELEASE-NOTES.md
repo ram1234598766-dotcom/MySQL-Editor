@@ -7,6 +7,8 @@
 
 ## Unreleased
 
+- **Schema comparison and migration review:** Compare two visible schemas on the active server using metadata-only information_schema and SHOW CREATE reads. Object-level results identify source-only, destination-only, changed, type-changed, and identical definitions. A bounded review-only migration draft generates CREATE TABLE for source-only base tables; it does not generate DROP, ALTER, VIEW, or data-copy statements and never executes SQL automatically. Object and DDL-size limits prevent unbounded comparisons.
+
 - **Local execution audit:** Record each attempted statement's position, environment, local risk label, outcome, elapsed time, fetched/affected row counts, and MySQL warning count. The newest 2,000 records are stored in SQLite without SQL text, parameters, result rows, credentials, or raw driver errors. A searchable viewer supports filtered CSV export and explicit clearing. This is local troubleshooting metadata, not tamper-proof or centralized audit logging.
 
 - **Connection-policy validation:** The database worker now validates host, username, port, and finite read/write timeout bounds independently of the connection dialog. Unknown TLS policy values are rejected instead of being treated as Automatic TLS. A supplied CA file in strict server-identity mode must exist as a file before the driver is called. Production profiles require strict certificate and hostname verification; this is enforced in both the dialog and worker.

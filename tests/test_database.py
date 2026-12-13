@@ -2960,3 +2960,123 @@ def test_execute_script_audit_marks_failed_statement_and_preserves_prior_success
         assert all("sql" not in item for item in events)
     finally:
         worker._cleanup_resources()
+
+
+
+def test_compare_schemas_reads_create_metadata_and_never_executes_migration():
+    worker = DatabaseWorker()
+    q = chr(96)
+    schema_rows = [("source",), ("target",)]
+    object_rows = {
+        "source": [("only_here", "BASE TABLE"), ("shared", "BASE TABLE")],
+        "target": [("shared", "BASE TABLE"), ("target_only", "BASE TABLE")],
+    }
+    definitions = {
+        ("source", "only_here"): f"CREATE TABLE {q}only_here{q} ({q}id{q} int) ENGINE=InnoDB",
+        ("source", "shared"): f"CREATE TABLE {q}shared{q} ({q}id{q} int) ENGINE=InnoDB",
+        ("target", "shared"): f"CREATE TABLE {q}shared{q} ({q}id{q} bigint) ENGINE=InnoDB",
+        ("target", "target_only"): f"CREATE TABLE {q}target_only{q} ({q}id{q} int) ENGINE=InnoDB",
+    }
+    executed = []
+
+    class Cursor:
+        def __init__(self):
+            self.description = []
+            self.rows = []
+            self.row = None
+
+        def execute(self, query, params=None):
+            executed.append((query, params))
+            self.rows = []
+            self.row = None
+            if "FROM information_schema.SCHEMATA" in query:
+                self.description = [("SCHEMA_NAME",)]
+                self.rows = schema_rows
+            elif "FROM information_schema.TABLES" in query:
+                schema = params[0]
+                self.description = [("TABLE_NAME",), ("TABLE_TYPE",)]
+                self.rows = object_rows[schema]
+            elif query.startswith("SHOW CREATE TABLE"):
+                if f"{q}source{q}." in query:
+                    schema = "source"
+                else:
+                    schema = "target"
+                object_name = next(
+                    name for name, _kind in object_rows[schema] if f".{q}{name}{q}" in query
+                )
+                self.description = [("Table",), ("Create Table",)]
+                self.row = (object_name, definitions[(schema, object_name)])
+            else:
+                raise AssertionError(f"Unexpected comparison SQL: {query}")
+
+        def fetchall(self):
+            return list(self.rows)
+
+        def fetchone(self):
+            return self.row
+
+        def close(self):
+            pass
+
+    class Connection:
+        def cursor(self):
+            return Cursor()
+
+    worker._connection = Connection()
+    result = worker._dispatch(
+        "compare_schemas",
+        {"source_schema": "source", "target_schema": "target"},
+    )
+    assert result["ok"] is True
+    assert result["counts"]["source_only"] == 1
+    assert result["counts"]["target_only"] == 1
+    assert result["counts"]["changed"] == 1
+    assert result["generated_table_count"] == 1
+    assert f"CREATE TABLE {q}target{q}.{q}only_here{q}" in result["migration_sql"]
+    assert "target_only" not in result["migration_sql"]
+    assert all(
+        query.startswith("SELECT ") or query.startswith("SHOW CREATE ")
+        for query, _params in executed
+    )
+    assert result["read_only"] is True
+
+
+def test_compare_schemas_rejects_same_schema_before_database_access():
+    worker = DatabaseWorker()
+    result = worker._dispatch(
+        "compare_schemas",
+        {"source_schema": "production", "target_schema": "PRODUCTION"},
+    )
+    assert result["ok"] is False
+    assert "different" in result["error"].lower()
+
+
+def test_compare_schemas_stops_when_schema_exceeds_object_limit():
+    from mysql_editor.schema_compare import MAX_SCHEMA_COMPARE_OBJECTS
+
+    worker = DatabaseWorker()
+    class Cursor:
+        description = []
+
+        def execute(self, query, params=None):
+            self.query = query
+            self.params = params
+
+        def fetchall(self):
+            if "information_schema.SCHEMATA" in self.query:
+                return [("source",), ("target",)]
+            if "information_schema.TABLES" in self.query:
+                return [(f"table_{index}", "BASE TABLE") for index in range(MAX_SCHEMA_COMPARE_OBJECTS + 1)]
+            return []
+
+        def close(self):
+            pass
+
+    class Connection:
+        def cursor(self):
+            return Cursor()
+
+    worker._connection = Connection()
+    result = worker._compare_schemas("source", "target")
+    assert result["ok"] is False
+    assert "500" in result["error"]

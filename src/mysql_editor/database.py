@@ -19,6 +19,12 @@ from typing import Any
 from PySide6.QtCore import QThread, Signal
 import xlsxwriter
 from mysql_editor.core import ScriptParseError, safe_identifier, sanitize_error_message, split_sql_statements
+from mysql_editor.schema_compare import (
+    MAX_SCHEMA_COMPARE_DDL_BYTES,
+    MAX_SCHEMA_COMPARE_OBJECTS,
+    compare_schema_object_maps,
+    validate_schema_pair,
+)
 
 MAX_PREVIEW_ROWS = 2000
 FETCH_BATCH = 500
@@ -708,8 +714,8 @@ class DatabaseWorker(QThread):
             return self._drop_result_filter(str(payload.get("view_id", "") or ""))
         if action in {
             "query", "schema", "schema_objects", "table_preview", "table_preview_page",
-            "inspect_schema_object", "update_table_cell", "use_schema", "commit", "rollback",
-            "dashboard_metrics",
+            "inspect_schema_object", "compare_schemas", "update_table_cell", "use_schema",
+            "commit", "rollback", "dashboard_metrics",
         } and self._connection is None:
             return {"ok": False, "error": "Not connected to a MySQL server."}
         if action == "query":
@@ -754,6 +760,11 @@ class DatabaseWorker(QThread):
                 str(payload.get("schema", "") or ""),
                 str(payload.get("table", "") or ""),
                 str(payload.get("object_type", "") or ""),
+            )
+        if action == "compare_schemas":
+            return self._compare_schemas(
+                str(payload.get("source_schema", "") or ""),
+                str(payload.get("target_schema", "") or ""),
             )
         if action == "commit":
             self._connection.commit()
@@ -1650,6 +1661,135 @@ class DatabaseWorker(QThread):
             "columns_by_table": columns_by_table,
             "column_metadata_truncated": column_metadata_truncated,
         }
+
+    def _compare_schemas(self, source_schema: str, target_schema: str) -> dict[str, Any]:
+        """Compare object definitions in two schemas on the active session, without writes."""
+        try:
+            source_schema, target_schema = validate_schema_pair(source_schema, target_schema)
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        if self._connection is None:
+            return {"ok": False, "error": "Not connected to a MySQL server."}
+
+        cursor = self._connection.cursor()
+        try:
+            cursor.execute(
+                "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA "
+                "WHERE SCHEMA_NAME IN (%s, %s)",
+                (source_schema, target_schema),
+            )
+            visible_schemas = {str(row[0]) for row in cursor.fetchall()}
+        finally:
+            cursor.close()
+        if source_schema not in visible_schemas or target_schema not in visible_schemas:
+            return {
+                "ok": False,
+                "error": (
+                    "Both schemas must exist and be visible to the current MySQL account. "
+                    "No schema objects were changed."
+                ),
+            }
+
+        objects_by_schema: dict[str, dict[str, dict[str, str]]] = {
+            source_schema: {},
+            target_schema: {},
+        }
+        total_ddl_bytes = 0
+        for schema in (source_schema, target_schema):
+            list_cursor = self._connection.cursor()
+            try:
+                list_cursor.execute(
+                    "SELECT TABLE_NAME, TABLE_TYPE FROM information_schema.TABLES "
+                    "WHERE TABLE_SCHEMA = %s ORDER BY TABLE_NAME LIMIT %s",
+                    (schema, MAX_SCHEMA_COMPARE_OBJECTS + 1),
+                )
+                object_rows = list_cursor.fetchall()
+            finally:
+                list_cursor.close()
+            if len(object_rows) > MAX_SCHEMA_COMPARE_OBJECTS:
+                return {
+                    "ok": False,
+                    "error": (
+                        f"Schema {schema!r} has more than {MAX_SCHEMA_COMPARE_OBJECTS:,} "
+                        "tables/views. Reduce the schema scope before comparing."
+                    ),
+                }
+
+            for table_name_value, table_type_value in object_rows:
+                object_name = str(table_name_value or "")
+                object_type = str(table_type_value or "").upper()
+                if not object_name or object_type not in {"BASE TABLE", "VIEW"}:
+                    continue
+                keyword = "VIEW" if object_type == "VIEW" else "TABLE"
+                ddl_cursor = self._connection.cursor()
+                try:
+                    ddl_cursor.execute(
+                        f"SHOW CREATE {keyword} "
+                        f"{safe_identifier(schema)}.{safe_identifier(object_name)}"
+                    )
+                    description = list(ddl_cursor.description or [])
+                    row = ddl_cursor.fetchone()
+                finally:
+                    ddl_cursor.close()
+                if not row:
+                    return {
+                        "ok": False,
+                        "error": (
+                            f"MySQL did not return a CREATE definition for "
+                            f"{safe_identifier(schema)}.{safe_identifier(object_name)}. "
+                            "Check metadata privileges and retry."
+                        ),
+                    }
+                ddl_index = next(
+                    (
+                        index for index, field in enumerate(description)
+                        if str(field[0]).casefold().startswith("create ")
+                    ),
+                    1 if len(row) > 1 else None,
+                )
+                if ddl_index is None or ddl_index >= len(row):
+                    return {
+                        "ok": False,
+                        "error": (
+                            f"MySQL returned an unexpected SHOW CREATE response for "
+                            f"{safe_identifier(schema)}.{safe_identifier(object_name)}."
+                        ),
+                    }
+                definition = str(row[ddl_index] or "")
+                size = len(definition.encode("utf-8"))
+                if size > MAX_SCHEMA_COMPARE_DDL_BYTES:
+                    return {
+                        "ok": False,
+                        "error": (
+                            f"The DDL for {object_name!r} exceeds the comparison size limit."
+                        ),
+                    }
+                total_ddl_bytes += size
+                if total_ddl_bytes > MAX_SCHEMA_COMPARE_DDL_BYTES:
+                    return {
+                        "ok": False,
+                        "error": (
+                            "The combined schema definitions exceed the 8 MiB comparison limit. "
+                            "Narrow the schema scope before retrying."
+                        ),
+                    }
+                objects_by_schema[schema][object_name] = {
+                    "type": object_type,
+                    "definition": definition,
+                }
+
+        try:
+            comparison = compare_schema_object_maps(
+                source_schema,
+                target_schema,
+                objects_by_schema[source_schema],
+                objects_by_schema[target_schema],
+            )
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        comparison["ddl_bytes_read"] = total_ddl_bytes
+        comparison["read_only"] = True
+        return comparison
 
     def _inspect_schema_object(
         self, schema: str, table: str, object_type: str = ""

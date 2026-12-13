@@ -47,6 +47,10 @@ Use multiple layers rather than relying on a desktop confirmation:
 
 The environment label does not configure server privileges, TLS certificates, firewalls, backups, approvals, or monitoring automatically.
 
+## Schema deployment and migration review
+
+The **Query → Compare schemas…** workflow is a read-only aid for comparing two schemas visible to the current MySQL account on the same active server. It reads object definitions, not table rows. Review the object diff and generated CREATE TABLE draft with the change owner before use. The draft covers only source-only base tables; it does not reconcile changed columns/indexes, create views, remove destination-only objects, copy data, or determine dependency order. Review foreign-key dependencies, routines/triggers/events outside the current table/view scope, DEFINER and SQL SECURITY clauses, grants, engine/options, and any application-specific migration ordering yourself. Run generated DDL only through the organization's established backup, approval, staging verification, and production deployment process. The comparison tool does not execute or approve migrations.
+
 ## Local data and privacy
 
 - Connection metadata is stored in the current Windows user's local application data. Database passwords, when saved, are stored through Windows Credential Manager; the application has no plaintext password-file fallback.
