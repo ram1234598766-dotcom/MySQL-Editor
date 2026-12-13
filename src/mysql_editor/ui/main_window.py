@@ -2628,15 +2628,15 @@ class MainWindow(QMainWindow):
                 if risk in {"medium", "high"}
             ]
             if guarded:
-                reasons = "\\n".join(
+                reasons = "\n".join(
                     f"Statement {number} · {risk.upper()}: {explanation}"
                     for number, risk, explanation in guarded[:8]
                 )
                 if len(guarded) > 8:
-                    reasons += f"\\n…and {len(guarded) - 8} additional potentially mutating statement(s)."
+                    reasons += f"\n…and {len(guarded) - 8} additional potentially mutating statement(s)."
                 profile_name = str(self.profile.get("name") or "Connection")
                 host = str(self.config.get("host") or "MySQL")
-                port = int(self.config.get("port", 3306) or 3306)
+                port = self.config.get("port", 3306) or 3306
                 schema = str(
                     self._active_schema_name or self.config.get("default_schema") or "(no schema)"
                 )
@@ -2655,11 +2655,11 @@ class MainWindow(QMainWindow):
                 answer = QMessageBox.warning(
                     self,
                     title,
-                    f"{intro}\\n\\n"
-                    f"Profile: {profile_name} ({environment})\\n"
-                    f"Server: {host}:{port}\\n"
-                    f"Schema: {schema}\\n\\n"
-                    f"{reasons}\\n\\n"
+                    f"{intro}\n\n"
+                    f"Profile: {profile_name} ({environment})\n"
+                    f"Server: {host}:{port}\n"
+                    f"Schema: {schema}\n\n"
+                    f"{reasons}\n\n"
                     "This is a client-side safeguard, not an authorization boundary. "
                     "Use least-privilege MySQL accounts and server-side grants.",
                     QMessageBox.StandardButton.Cancel | QMessageBox.StandardButton.Yes,
@@ -2677,7 +2677,7 @@ class MainWindow(QMainWindow):
                 if risk == "high"
             ]
             if high:
-                reasons = "\\n".join(
+                reasons = "\n".join(
                     f"Statement {number}: {explanation}"
                     for number, explanation in high
                 )
@@ -2685,13 +2685,13 @@ class MainWindow(QMainWindow):
                     title = "High-impact SQL"
                     detail = (
                         reasons
-                        + "\\n\\nConfirm you have reviewed this statement and its scope."
+                        + "\n\nConfirm you have reviewed this statement and its scope."
                     )
                 else:
                     title = "High-impact SQL script"
                     detail = (
-                        f"The script contains {len(high)} high-impact statement(s).\\n\\n"
-                        f"{reasons}\\n\\n"
+                        f"The script contains {len(high)} high-impact statement(s).\n\n"
+                        f"{reasons}\n\n"
                         "Review the full script and its scope before continuing. "
                         "This advisory is a safeguard, not a substitute for MySQL privileges."
                     )
