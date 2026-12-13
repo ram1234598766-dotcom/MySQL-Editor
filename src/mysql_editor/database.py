@@ -397,26 +397,80 @@ class DatabaseWorker(QThread):
 
     @staticmethod
     def _connect_options(config: dict[str, Any]) -> dict[str, Any]:
+        """Validate persisted connection data before constructing driver options.
+
+        Unknown TLS policies fail closed rather than silently degrading to automatic TLS.
+        The UI validates ordinary input, but the worker is the final trust boundary for
+        settings restored from disk or submitted by another code path.
+        """
+        def bounded_integer(
+            name: str, default: int, minimum: int, maximum: int,
+        ) -> int:
+            value = config.get(name, default)
+            if isinstance(value, bool):
+                raise ValueError(f"MySQL connection {name} must be an integer.")
+            try:
+                normalized = int(value)
+            except (TypeError, ValueError, OverflowError):
+                raise ValueError(f"MySQL connection {name} must be an integer.") from None
+            if isinstance(value, float) and not value.is_integer():
+                raise ValueError(f"MySQL connection {name} must be a whole number.")
+            if not minimum <= normalized <= maximum:
+                raise ValueError(
+                    f"MySQL connection {name} must be between {minimum} and {maximum}."
+                )
+            return normalized
+
+        host = str(config.get("host") or "").strip()
+        if not host:
+            raise ValueError("Enter a MySQL server hostname or IP address.")
+        username = str(config.get("username") or "").strip()
+        if not username:
+            raise ValueError("Enter a MySQL database account username.")
+        password = config.get("password", "")
+        if not isinstance(password, str):
+            raise ValueError("The MySQL database password must be text.")
+
+        port = bounded_integer("port", 3306, 1, 65535)
+        read_timeout = bounded_integer("read_timeout", 60, 5, 3600)
+        write_timeout = bounded_integer("write_timeout", 30, 5, 3600)
+        tls_mode = str(config.get("tls_mode", "Automatic TLS") or "").strip()
+        if tls_mode not in {"Automatic TLS", "Verify server identity", "Disabled"}:
+            raise ValueError(
+                "Unknown MySQL TLS policy. Choose Automatic TLS, Verify server identity, or Disabled."
+            )
+
         options = {
-            "host": config["host"], "port": int(config.get("port", 3306)),
-            "user": config["username"], "password": config.get("password", ""),
-            "connection_timeout": 10, "read_timeout": max(5, int(config.get("read_timeout", 60))),
-            "write_timeout": max(5, int(config.get("write_timeout", 30))),
-            "autocommit": False, "use_pure": True, "allow_local_infile": False,
+            "host": host,
+            "port": port,
+            "user": username,
+            "password": password,
+            "connection_timeout": 10,
+            "read_timeout": read_timeout,
+            "write_timeout": write_timeout,
+            "autocommit": False,
+            "use_pure": True,
+            "allow_local_infile": False,
         }
-        database = str(config.get("default_schema", "")).strip()
+        database = str(config.get("default_schema", "") or "").strip()
         if database:
             options["database"] = database
-        tls_mode = config.get("tls_mode", "Automatic TLS")
+
         if tls_mode == "Disabled":
             options["ssl_disabled"] = True
         else:
             options["ssl_disabled"] = False
-            options["ssl_verify_cert"] = tls_mode == "Verify server identity"
-            options["ssl_verify_identity"] = tls_mode == "Verify server identity"
-            ca_file = str(config.get("ca_file", "")).strip()
-            if ca_file and tls_mode == "Verify server identity":
-                options["ssl_ca"] = ca_file
+            strict_identity = tls_mode == "Verify server identity"
+            options["ssl_verify_cert"] = strict_identity
+            options["ssl_verify_identity"] = strict_identity
+            ca_file = str(config.get("ca_file", "") or "").strip()
+            if ca_file and strict_identity:
+                certificate_path = Path(ca_file).expanduser()
+                if not certificate_path.is_file():
+                    raise ValueError(
+                        "The configured CA certificate file does not exist or is not a file."
+                    )
+                options["ssl_ca"] = str(certificate_path)
         return options
 
     def _restore_table_preview_undo(self) -> tuple[list[dict[str, Any]], list[str]]:
