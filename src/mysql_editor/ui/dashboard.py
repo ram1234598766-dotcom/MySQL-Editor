@@ -662,11 +662,14 @@ class DashboardWidget(QWidget):
             and snapshot.get("connection_state") == "Connected"
             and not snapshot.get("query_running")
             and not snapshot.get("cell_edit_pending")
+            and not snapshot.get("transaction_action_pending")
         )
         if not transaction_open:
             transaction_label = "No open transaction"
         elif transaction_action_enabled:
             transaction_label = "Open · Commit or Rollback available"
+        elif snapshot.get("transaction_action_pending"):
+            transaction_label = "Open · Commit/Rollback queued"
         else:
             transaction_label = "Open · waiting for active operation to finish"
         self.workspace_values["transaction"].setText(transaction_label)
