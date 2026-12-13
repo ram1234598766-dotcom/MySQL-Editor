@@ -9,7 +9,8 @@ from mysql_editor.ui.connection_context import (
 def _context(**changes):
     profile = {"id": "profile-a", "name": "Development", "host": "db.example", "port": 3306, "username": "reporter"}
     config = {"host": "db.example", "port": 3306, "username": "reporter",
-              "default_schema": "analytics", "tls_mode": "Automatic TLS", "password": "never-copy-me"}
+              "default_schema": "analytics", "tls_mode": "Automatic TLS",
+              "environment": "Development", "password": "never-copy-me"}
     result = {"database": "analytics", "server_version": "8.4"}
     if "profile" in changes:
         profile.update(changes.pop("profile"))
@@ -27,6 +28,7 @@ def test_connection_context_contains_display_information_but_no_credentials():
         "username": "reporter",
         "schema": "analytics",
         "tls_mode": "Automatic TLS",
+        "environment": "Development",
     }
     assert "password" not in context
     assert "never-copy-me" not in repr(context)
@@ -45,6 +47,7 @@ def test_connection_context_mismatch_requires_confirmation_for_profile_or_endpoi
     assert not connection_context_matches(first, _context(port=3307))
     assert not connection_context_matches(first, _context(username="admin"))
     assert not connection_context_matches(first, _context(tls_mode="Verify server identity"))
+    assert not connection_context_matches(first, _context(environment="Production"))
 
 
 def test_selected_schema_is_displayed_but_does_not_change_profile_identity():
@@ -53,6 +56,7 @@ def test_selected_schema_is_displayed_but_does_not_change_profile_identity():
     assert connection_context_matches(first, other_schema)
     assert "warehouse" in connection_context_label(other_schema)
     assert "reporter@db.example:3306" in connection_context_label(other_schema)
+    assert "DEVELOPMENT" in connection_context_label(other_schema)
     assert "never-copy-me" not in connection_context_label(other_schema)
 
 

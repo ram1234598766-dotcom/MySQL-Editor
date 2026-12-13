@@ -436,3 +436,93 @@ def test_sqlglot_formatter_refuses_delimiter_scripts_without_changing_source():
 
     with pytest.raises(ValueError, match="DELIMITER directives"):
         format_sql(source)
+
+
+
+def test_risk_advisory_flags_server_control_and_table_maintenance_operations():
+    high_impact = (
+        "SET GLOBAL max_connections = 800",
+        "SET PERSIST max_connections = 800",
+        "SET @@GLOBAL.max_connections = 800",
+        "SET @@PERSIST.max_connections = 800",
+        "SET @@PERSIST_ONLY.max_connections = 800",
+        "FLUSH PRIVILEGES",
+        "RESET PERSIST",
+        "PURGE BINARY LOGS BEFORE NOW()",
+        "KILL CONNECTION 42",
+        "LOCK TABLES invoices WRITE",
+        "RENAME TABLE invoices TO invoices_archive",
+        "ANALYZE TABLE invoices",
+        "OPTIMIZE TABLE invoices",
+        "REPAIR TABLE invoices",
+        "STOP REPLICA",
+        "START SLAVE",
+        "STOP GROUP_REPLICATION",
+        "START GROUP_REPLICATION",
+        "CLONE INSTANCE FROM 'clone'@'source':3306 IDENTIFIED BY 'secret'",
+        "INSTALL PLUGIN example SONAME 'example.so'",
+        "UNINSTALL PLUGIN example",
+        "SHUTDOWN",
+    )
+
+    for statement in high_impact:
+        risk, message = classify_statement(statement)
+        assert risk == "high", f"{statement!r} was classified {risk}: {message}"
+
+
+def test_risk_advisory_flags_account_management_and_dynamic_sql():
+    high_impact = (
+        "ALTER USER 'app'@'%' IDENTIFIED BY 'new-secret'",
+        "DROP USER IF EXISTS 'retired'@'localhost'",
+        "ALTER USER 'app'@'%' ACCOUNT LOCK",
+        "DROP ROLE IF EXISTS obsolete_role",
+        "SET PASSWORD FOR 'app'@'%' = 'new-secret'",
+        "SET ROLE ALL",
+        "SET SESSION sql_log_bin = 0",
+        "SET @@SESSION.sql_log_bin = 0",
+        "PREPARE dangerous_stmt FROM @sql_text",
+        "EXECUTE dangerous_stmt USING @value",
+        "RESTART",
+        "ALTER TABLE invoices IMPORT TABLESPACE",
+        "FLUSH TABLES invoices FOR EXPORT",
+    )
+
+    for statement in high_impact:
+        risk, message = classify_statement(statement)
+        assert risk == "high", f"{statement!r} was classified {risk}: {message}"
+
+
+def test_risk_advisory_does_not_promote_unrelated_session_settings_or_quoted_words():
+    assert classify_statement("SET SESSION sql_mode = 'STRICT_ALL_TABLES'")[0] == "low"
+    assert classify_statement("START TRANSACTION")[0] == "low"
+    assert classify_statement("SELECT 'EXECUTE dangerous_stmt'")[0] == "low"
+    assert classify_statement("SELECT 'ALTER USER' /* SET ROLE ALL */")[0] == "low"
+
+def test_risk_advisory_fails_closed_on_unknown_sql_commands():
+    for statement in ("FOOBAR do_something", "BACKUP DATABASE app", "???"):
+        risk, message = classify_statement(statement)
+        assert risk == "high"
+        assert "cannot safely determine" in message
+
+
+def test_risk_advisory_keeps_common_read_only_commands_low_risk():
+    for statement in ("SHOW GLOBAL STATUS", "DESCRIBE users", "USE app_db", "SELECT 1"):
+        assert classify_statement(statement)[0] == "low"
+
+def test_risk_advisory_flags_select_file_exports_and_locking_reads():
+    for statement in (
+        "SELECT secret_value FROM credentials INTO OUTFILE '/tmp/export.csv'",
+        "SELECT secret_value FROM credentials INTO DUMPFILE '/tmp/export.bin'",
+    ):
+        risk, message = classify_statement(statement)
+        assert risk == "high"
+        assert "server filesystem" in message
+
+    for statement in (
+        "SELECT * FROM accounts FOR UPDATE",
+        "SELECT * FROM accounts FOR SHARE",
+        "SELECT * FROM accounts LOCK IN SHARE MODE",
+    ):
+        risk, message = classify_statement(statement)
+        assert risk == "medium"
+        assert "locks" in message

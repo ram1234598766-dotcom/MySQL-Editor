@@ -1,6 +1,6 @@
 # MySQL Editor
 
-**A native Windows desktop SQL workspace for MySQL.**
+**A local-first Windows SQL workbench for MySQL developers, database engineers, DBAs, and data operators.**
 
 MySQL Editor is a local-first desktop application for connecting to a MySQL server, writing and running SQL, exploring schemas, inspecting results, and exporting data. It is built with Python and PySide6/Qt. Its independent runtime lives under **src/mysql_editor/** and does not import components from the legacy MySQL IDLE application.
 
@@ -20,6 +20,7 @@ MySQL Editor is a local-first desktop application for connecting to a MySQL serv
 - [Schema, history, and snippets](#schema-history-and-snippets)
 - [Keyboard shortcuts](#keyboard-shortcuts)
 - [Security and privacy](#security-and-privacy)
+- [Team operations and production use](#team-operations-and-production-use)
 - [Run from source](#run-from-source)
 - [Build Windows packages](#build-windows-packages)
 - [Testing and CI](#testing-and-ci)
@@ -39,15 +40,18 @@ MySQL Editor is a local-first desktop application for connecting to a MySQL serv
 - The SQL editor supports MySQL-aware line comments with **Ctrl+/** on the current line or selected lines, preserving indentation and grouping the toggle as one undo action. **Tab/Shift+Tab** indents or outdents selected lines; **Ctrl+Shift+D** duplicates the current line or selected block; **Alt+Up/Down** moves the current line or selected block. These block edits preserve cursor/selection orientation, respect UTF-16 cursor offsets, and are each a single undo step. MySQL keyword/function completion includes context-aware schema columns and tables, comma-separated `SELECT`, `GROUP BY`, `ORDER BY`, and `UPDATE ... SET` lists, and nested-query alias scope. Qualified completion prefers local aliases, falls back to visible correlated outer aliases, and avoids leaking columns from sibling subqueries. Use **Ctrl+Space** to open completion on demand; completion remains a lightweight aid rather than a full MySQL parser.
 - SQL formatting, an inline Find/Replace bar with match counts and case-sensitive search, SQL-file open/save, and saved query snippets.
 - Resizable editor/results and workspace/inspector panes. Window geometry, pane sizes, inspector tab, editor font family/size, tab width, line-number visibility, and current-line highlight preference are stored locally.
+- A customizable Dashboard workspace with event-driven editor, result, schema, history, saved-query, and transaction context. It samples allowlisted MySQL global-status counters in the background every 15 seconds while the worker is idle, shows the sample time, pauses during queries, and supports manual refresh. Server counters include uptime, connected/running threads, peak connections, connection attempts, questions, slow queries, bytes received/sent, and aborted connects. Derived Questions/s and inbound/outbound byte rates use successive samples, recalibrate after counter resets, and show a calibration state until a valid baseline exists. Samples older than 45 seconds are explicitly marked stale. Quick actions reuse the existing guarded Run/Format/Commit/Rollback/connection/navigation flows; result-set cards switch the existing result grid without rerunning SQL, while history and saved-query entries reopen directly in SQL tabs. Starter templates open in new tabs and never execute automatically. Dashboard cards can be hidden and reordered, with balanced two-column or focused single-column layouts and compact/comfortable spacing; preferences stay local.
 - Five-step guided tour with a short, interruptible content transition that respects Reduce Motion; it can insert a sample SELECT into the editor.
 
 ### Database work
 - Execute the statement under the cursor, highlighted SQL, or the whole script.
 - Dedicated database worker thread keeps SQL execution and schema reads off the Qt UI event loop.
-- Configurable connection TLS policy and finite connection/read/write timeouts.
+- Configurable connection TLS policy and finite connection/read/write timeouts. The database worker independently validates the host, username, port, timeout bounds, TLS policy, and any supplied strict-mode CA file before calling the driver; unknown TLS-policy values fail closed rather than silently becoming automatic TLS.
 - **Explain SELECT** requests `EXPLAIN FORMAT=JSON` for the statement under the cursor and opens an expandable operation tree plus the original JSON. Optimizer costs/row counts are estimates; this does not execute the SELECT. If the server doesn't support JSON EXPLAIN or the request fails, the workspace reports the issue without running the original query.
 - Schema tree for databases, tables, and views; double-click a table for a limited preview.
-- Commit and Rollback controls, query history that is opt-in, and high-impact SQL confirmation prompts.
+- **Schema comparison and migration review:** compare up to 500 tables/views per schema on the same active MySQL server, with bounded column, index, and foreign-key metadata reads. Changed tables show field-level structural deltas and advisory migration-risk labels (including data-loss, nullability, uniqueness, and referential-integrity warnings); no ALTER or DROP SQL is generated. Source-only base-table CREATE drafts qualify same-schema foreign-key references to the destination and order parent tables before dependent tables. Cyclic, unresolved, invisible, or otherwise unbuildable dependency chains are withheld, including their dependents. Each table row retains its own generated CREATE preview alongside the complete ordered draft. The risk advisory is not a full DDL semantic validator; review complete definitions for engine, partitioning, CHECK constraints, table options, and environment-specific clauses. Views, data-copy operations, routines/triggers/events, grants, and cross-server comparisons remain outside the generated scope. The workflow is read-only and never executes migration SQL.
+- Commit and Rollback controls, opt-in SQL-text query history, a metadata-only local execution audit, and high-impact SQL confirmation prompts.
+- Environment-aware connection profiles labelled Unclassified, Development, Staging, or Production. The environment is visible in the connection context and bound into query-tab target identity; Production and Unclassified profiles require explicit confirmation before statements the local advisory considers potentially mutating are submitted. Production profiles also require strict certificate and hostname verification at both the dialog and worker boundary, plus a typed `PRODUCTION` confirmation before submitting statements the risk advisory classifies as potentially mutating. Existing profiles migrate to Unclassified for operator review. These are client-side safeguards, not server-side authorization.
 
 ### Results and release engineering
 - Switch between results returned by different statements in a script.
@@ -126,7 +130,7 @@ The master password unlocks this installation only. It is not an online account,
 
 ## Connect to MySQL
 
-The connection form supports a profile selector, profile name, host, port, username, password, default schema, TLS policy, optional CA certificate path, and read/write timeouts.
+The connection form supports a profile selector, profile name, host, port, username, password, default schema, TLS policy, optional CA certificate path, and read/write timeouts. Use **Import…** and **Export…** to distribute versioned JSON connection-profile bundles across workstations. Bundles contain connection metadata only: database passwords, Credential Manager identifiers, local profile IDs, and machine-specific CA file paths are excluded. Imports validate the schema, allowed TLS/environment combinations and timeout bounds, create fresh local profile IDs, rename collisions, and save the entire batch atomically. Recipients enter their own MySQL credentials and configure local CA paths.
 
 ### Host and port
 - Use **127.0.0.1** or **localhost** when a MySQL server is running on the same computer and accepts that connection.
@@ -195,12 +199,17 @@ The local result cache may contain sensitive database contents. Treat it, copied
 ### Schema Explorer
 Refresh the schema tree to read database names and table/view objects visible to the MySQL account. Use the **Filter loaded schemas, tables and views** field for a case-insensitive local search by schema name, object name, or object type. The filter does not issue SQL or fetch collapsed schemas; expand a database to load its objects before searching them. Double-click or press Enter on a different schema to switch the live MySQL session to that database; the displayed context and saved profile default update only after the server accepts the switch. A rejected switch preserves the previous context. Double-click or press Enter on the currently active schema to refresh it. Double-click or press Enter on a table/view to request a preview capped at 1,000 rows. Right-click a schema to switch/refresh it or copy its name. Right-click a table/view to copy its safely quoted qualified identifier, **inspect DDL and metadata**, open a limited `SELECT * ... LIMIT 1000` in a new unsaved query tab, or request a preview. The inspector shows the MySQL-generated CREATE TABLE or CREATE VIEW definition, columns, indexes, constraints, and server-reported object properties in a read-only dialog. Missing or permission-restricted metadata is explained in the inspector; available sections remain visible. Generated SELECT SQL is not executed automatically. The visible objects depend on the privileges of the connected user.
 
+**Schema comparison (Query → Compare schemas…):** compare two schemas visible to the connected MySQL account on the current server. The comparison reads information_schema and SHOW CREATE TABLE/VIEW definitions without switching the active database or reading table data. It reports source-only, destination-only, changed, type-changed, and identical objects, ignoring only the table-option AUTO_INCREMENT counter when comparing definitions. Up to 500 objects per schema and 8 MiB of combined DDL are allowed per comparison. The review-only migration draft contains CREATE TABLE statements for source-only base tables only; it never includes DROP, ALTER, view creation, data-copy operations, or automatic execution. Foreign-key dependency order, DEFINER/SQL SECURITY, privileges, and environment-specific settings must be reviewed manually before any generated SQL is used. Destination-only objects are preserved.
+
 **Guarded preview-cell editing:** On a verified Schema Explorer preview for a base table using a transactional storage engine, right-click an eligible non-primary-key cell and choose **Edit table preview cell…**. The dialog preserves the distinction between SQL `NULL` and empty text. Before writing, the worker revalidates the active connection/session, table and column metadata, primary key, and the locked current row; it rejects stale values or any other column changes since the preview. Updates use bound values and safely quoted identifiers and are left uncommitted for the existing **Commit**/**Rollback** controls—there is no automatic commit. Views, tables without primary keys, non-transactional engines, key/generated columns, and unsupported binary/spatial types stay read-only. A full rollback restores the cached preview snapshots for inline-edited rows. `ROLLBACK TO SAVEPOINT` invalidates cached table previews because the app does not maintain per-savepoint snapshots; refresh affected tables before editing or exporting again.
 
 ### Query History
 Query history is **off by default**. It can be enabled in Settings. When enabled, SQL text, profile label, result status, duration, and timestamp are stored locally after heuristic redaction of common credential-like syntax. Redaction cannot guarantee that every possible secret or sensitive literal is detected. Avoid putting passwords, tokens, or confidential data directly in SQL text.
 
 Disabling history clears saved query history. Do not enable it on a shared computer unless you are comfortable with the SQL that might remain in the Windows user's local data directory.
+
+### Local Execution Audit
+A separate local execution audit is always enabled and retains the newest **2,000 statement records**. Open **Settings → Execution Audit → View local execution audit** to search by profile, environment, schema, risk, outcome, or timestamp, export the visible records to CSV, or clear the log. It records statement position, the local risk category, success/failure/interruption, elapsed time, fetched or affected row counts, and MySQL warning counts. It does **not** record SQL text, parameter values, result rows, credentials, or raw driver errors. The log is stored in the local settings database and is not uploaded. It is a workstation troubleshooting aid, not tamper-proof evidence, a centralized audit service, or a replacement for MySQL server audit facilities.
 
 ### Saved Queries
 Save a useful statement as a SQL snippet and reopen it from Saved Queries. Snippets are ordinary local SQL files, not encrypted secret storage. Never put passwords, access tokens, or production secrets inside snippets.
@@ -262,6 +271,10 @@ The master password is an application-session gate local to this PC. It is not a
 The app connects directly from this computer to the MySQL host and port selected by the user. This desktop implementation has no hosted account system, mandatory relay service, analytics endpoint, advertisements, or usage telemetry. SQL and credentials are sent to the database server subject to the selected protocol and TLS policy. Automatic update checks are off by default; when enabled, they request the public latest stable GitHub Release metadata using the app version in its User-Agent. A one-time check can also be started from Help → Check for updates without enabling startup checks. GitHub receives normal request metadata such as the network IP address. The update request does not include SQL, database connection details, credentials, result rows, or usage history. See PRIVACY_POLICY.md for details.
 
 See **SECURITY.md** and **PRIVACY_POLICY.md** for policy details.
+
+## Team operations and production use
+
+The [Team Operations guide](TEAM-OPERATIONS.md) explains environment classification, production SQL confirmations, least-privilege deployment patterns, workstation data handling, adoption checks, and current organization-level gaps. It is explicit about what MySQL Editor does not provide today, including SSO, centralized policy management, shared team workspaces, centralized audit records, or a production change-approval service. The environment labels and local SQL advisory do not replace MySQL grants or an organization's change-management controls.
 
 ## Run from source
 

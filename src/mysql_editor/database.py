@@ -12,17 +12,39 @@ import threading
 import time
 import uuid
 import math
-from datetime import date, datetime, time as dtime
+from datetime import UTC, date, datetime, time as dtime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 from PySide6.QtCore import QThread, Signal
 import xlsxwriter
 from mysql_editor.core import ScriptParseError, safe_identifier, sanitize_error_message, split_sql_statements
+from mysql_editor.schema_compare import (
+    MAX_SCHEMA_COMPARE_COLUMNS,
+    MAX_SCHEMA_COMPARE_DDL_BYTES,
+    MAX_SCHEMA_COMPARE_FOREIGN_KEYS,
+    MAX_SCHEMA_COMPARE_INDEX_COLUMNS,
+    MAX_SCHEMA_COMPARE_OBJECTS,
+    compare_schema_object_maps,
+    validate_schema_pair,
+)
 
 MAX_PREVIEW_ROWS = 2000
 FETCH_BATCH = 500
 RESULT_PAGE_ROWS = 1000
+
+DASHBOARD_STATUS_FIELDS = {
+    "Uptime": "uptime_seconds",
+    "Threads_connected": "threads_connected",
+    "Threads_running": "threads_running",
+    "Max_used_connections": "max_used_connections",
+    "Questions": "questions",
+    "Slow_queries": "slow_queries",
+    "Connections": "connections",
+    "Bytes_received": "bytes_received",
+    "Bytes_sent": "bytes_sent",
+    "Aborted_connects": "aborted_connects",
+}
 
 EXCEL_MAX_ROWS = 1_048_576
 EXCEL_MAX_COLUMNS = 16_384
@@ -87,6 +109,25 @@ def json_value(value: Any) -> Any:
     if isinstance(value, bytes):
         return "0x" + value.hex()
     return str(value)
+
+def parse_dashboard_status_rows(rows: list[tuple[Any, ...]]) -> dict[str, int]:
+    """Extract a small allowlisted set of numeric MySQL status counters."""
+    metrics: dict[str, int] = {}
+    for row in rows:
+        if not isinstance(row, (list, tuple)) or len(row) < 2:
+            continue
+        name = str(row[0] or "")
+        metric_key = DASHBOARD_STATUS_FIELDS.get(name)
+        if metric_key is None:
+            continue
+        try:
+            value = int(str(row[1]).strip())
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if value >= 0:
+            metrics[metric_key] = value
+    return metrics
+
 
 def safe_db_error(error: BaseException) -> str:
     """Preserve useful database context while sanitizing and bounding driver errors."""
@@ -281,7 +322,9 @@ class DatabaseWorker(QThread):
                                 "preview_restore_errors": [],
                             }
                             if connection_lost:
-                                preview_restore = self._close_connection()
+                                preview_restore = self._close_connection(
+                                    transaction_outcome_known=False
+                                )
                             result = {
                                 "ok": False, "error": safe_db_error(exc),
                                 "connection_lost": connection_lost,
@@ -365,26 +408,92 @@ class DatabaseWorker(QThread):
 
     @staticmethod
     def _connect_options(config: dict[str, Any]) -> dict[str, Any]:
+        """Validate persisted connection data before constructing driver options.
+
+        Unknown TLS policies fail closed rather than silently degrading to automatic TLS.
+        The UI validates ordinary input, but the worker is the final trust boundary for
+        settings restored from disk or submitted by another code path.
+        """
+        def bounded_integer(
+            name: str, default: int, minimum: int, maximum: int,
+        ) -> int:
+            value = config.get(name, default)
+            if isinstance(value, bool):
+                raise ValueError(f"MySQL connection {name} must be an integer.")
+            try:
+                normalized = int(value)
+            except (TypeError, ValueError, OverflowError):
+                raise ValueError(f"MySQL connection {name} must be an integer.") from None
+            if isinstance(value, float) and not value.is_integer():
+                raise ValueError(f"MySQL connection {name} must be a whole number.")
+            if not minimum <= normalized <= maximum:
+                raise ValueError(
+                    f"MySQL connection {name} must be between {minimum} and {maximum}."
+                )
+            return normalized
+
+        host = str(config.get("host") or "").strip()
+        if not host:
+            raise ValueError("Enter a MySQL server hostname or IP address.")
+        username = str(config.get("username") or "").strip()
+        if not username:
+            raise ValueError("Enter a MySQL database account username.")
+        password = config.get("password", "")
+        if not isinstance(password, str):
+            raise ValueError("The MySQL database password must be text.")
+
+        port = bounded_integer("port", 3306, 1, 65535)
+        read_timeout = bounded_integer("read_timeout", 60, 5, 3600)
+        write_timeout = bounded_integer("write_timeout", 30, 5, 3600)
+        tls_mode = str(config.get("tls_mode", "Automatic TLS") or "").strip()
+        if tls_mode not in {"Automatic TLS", "Verify server identity", "Disabled"}:
+            raise ValueError(
+                "Unknown MySQL TLS policy. Choose Automatic TLS, Verify server identity, or Disabled."
+            )
+        environment = str(config.get("environment", "Unclassified") or "Unclassified").strip()
+        environment_key = environment.casefold()
+        if environment_key not in {"unclassified", "development", "staging", "production"}:
+            raise ValueError(
+                "Unknown MySQL connection environment. Choose Unclassified, Development, "
+                "Staging, or Production."
+            )
+        if environment_key == "production" and tls_mode != "Verify server identity":
+            raise ValueError(
+                "Production connection profiles require Verify server identity TLS. "
+                "Choose a trusted CA certificate when the server uses a private authority."
+            )
+
         options = {
-            "host": config["host"], "port": int(config.get("port", 3306)),
-            "user": config["username"], "password": config.get("password", ""),
-            "connection_timeout": 10, "read_timeout": max(5, int(config.get("read_timeout", 60))),
-            "write_timeout": max(5, int(config.get("write_timeout", 30))),
-            "autocommit": False, "use_pure": True, "allow_local_infile": False,
+            "host": host,
+            "port": port,
+            "user": username,
+            "password": password,
+            "connection_timeout": 10,
+            "read_timeout": read_timeout,
+            "write_timeout": write_timeout,
+            "autocommit": False,
+            "use_pure": True,
+            "allow_local_infile": False,
         }
-        database = str(config.get("default_schema", "")).strip()
+        database = str(config.get("default_schema", "") or "").strip()
         if database:
             options["database"] = database
-        tls_mode = config.get("tls_mode", "Automatic TLS")
+
         if tls_mode == "Disabled":
             options["ssl_disabled"] = True
         else:
             options["ssl_disabled"] = False
-            options["ssl_verify_cert"] = tls_mode == "Verify server identity"
-            options["ssl_verify_identity"] = tls_mode == "Verify server identity"
-            ca_file = str(config.get("ca_file", "")).strip()
-            if ca_file and tls_mode == "Verify server identity":
-                options["ssl_ca"] = ca_file
+            strict_identity = tls_mode == "Verify server identity"
+            options["ssl_verify_cert"] = strict_identity
+            options["ssl_verify_identity"] = strict_identity
+            ca_file = str(config.get("ca_file", "") or "").strip()
+            if ca_file and strict_identity:
+                certificate_path = Path(ca_file).expanduser()
+                if not certificate_path.is_file():
+                    raise ValueError(
+                        "The configured CA certificate file does not exist or is not a file."
+                    )
+                options["ssl_ca"] = str(certificate_path)
         return options
 
     def _restore_table_preview_undo(self) -> tuple[list[dict[str, Any]], list[str]]:
@@ -456,10 +565,30 @@ class DatabaseWorker(QThread):
         self._invalid_table_previews.update(result_ids)
         return sorted(result_ids)
 
-    def _close_connection(self) -> dict[str, Any]:
-        # Closing a connection can implicitly roll back uncommitted cell edits. Keep
-        # the local result cache and the visible table-preview snapshot consistent.
-        preview_rows, preview_errors = self._restore_table_preview_undo()
+    def _close_connection(
+        self, *, transaction_outcome_known: bool = True,
+    ) -> dict[str, Any]:
+        """Close the session without presenting uncertain transaction data as authoritative.
+
+        An explicit disconnect/replacement closes a known live session, so MySQL rolls
+        back its uncommitted work and the local preview snapshots can be restored.
+        After a network failure, the outcome of the last statement or COMMIT may be
+        unknown. In that case, invalidate cached table previews instead of guessing
+        whether the server committed or rolled back.
+        """
+        preview_rows: list[dict[str, Any]] = []
+        preview_errors: list[str] = []
+        preview_invalidated: list[str] = []
+        preview_invalidation_reason = ""
+        if transaction_outcome_known:
+            preview_rows, preview_errors = self._restore_table_preview_undo()
+        else:
+            preview_invalidated = self._invalidate_table_previews()
+            self._table_preview_undo.clear()
+            preview_invalidation_reason = (
+                "The MySQL connection was lost while a transaction outcome may have been "
+                "uncertain. Refresh this table before editing or exporting it."
+            )
         with self._lock:
             connection = self._connection
             self._connection = None
@@ -472,10 +601,14 @@ class DatabaseWorker(QThread):
                 connection.close()
             except Exception:
                 pass
-        return {
+        result = {
             "preview_rollback_rows": preview_rows,
             "preview_restore_errors": preview_errors,
         }
+        if not transaction_outcome_known:
+            result["preview_invalidated_result_ids"] = preview_invalidated
+            result["preview_invalidation_reason"] = preview_invalidation_reason
+        return result
 
     def _dispatch(self, action: str, payload: dict[str, Any]) -> dict[str, Any]:
         if action == "connect":
@@ -547,6 +680,20 @@ class DatabaseWorker(QThread):
         if action == "disconnect":
             preview_restore = self._close_connection()
             return {"ok": True, **preview_restore}
+        if action == "dashboard_metrics":
+            if self._connection is None:
+                return {"ok": False, "error": "Not connected to a MySQL server."}
+            cursor = self._connection.cursor()
+            try:
+                cursor.execute("SHOW GLOBAL STATUS")
+                rows = cursor.fetchall()
+            finally:
+                cursor.close()
+            return {
+                "ok": True,
+                "metrics": parse_dashboard_status_rows(rows),
+                "observed_at": datetime.now(UTC).isoformat(),
+            }
         # Reading already-fetched rows from the local SQLite spool does not require
         # an active MySQL connection and never re-executes the user's SQL.
         if action == "fetch_result_page":
@@ -576,7 +723,8 @@ class DatabaseWorker(QThread):
             return self._drop_result_filter(str(payload.get("view_id", "") or ""))
         if action in {
             "query", "schema", "schema_objects", "table_preview", "table_preview_page",
-            "inspect_schema_object", "update_table_cell", "use_schema", "commit", "rollback",
+            "inspect_schema_object", "compare_schemas", "update_table_cell", "use_schema",
+            "commit", "rollback", "dashboard_metrics",
         } and self._connection is None:
             return {"ok": False, "error": "Not connected to a MySQL server."}
         if action == "query":
@@ -621,6 +769,11 @@ class DatabaseWorker(QThread):
                 str(payload.get("schema", "") or ""),
                 str(payload.get("table", "") or ""),
                 str(payload.get("object_type", "") or ""),
+            )
+        if action == "compare_schemas":
+            return self._compare_schemas(
+                str(payload.get("source_schema", "") or ""),
+                str(payload.get("target_schema", "") or ""),
             )
         if action == "commit":
             self._connection.commit()
@@ -698,7 +851,7 @@ class DatabaseWorker(QThread):
         if chosen_result_id in getattr(self, "_invalid_table_previews", set()):
             return {
                 "ok": False,
-                "error": "This table preview may be stale after ROLLBACK TO SAVEPOINT. Refresh the table before loading more rows.",
+                "error": "This table preview is stale and must be refreshed. Refresh the table before loading more rows.",
                 "result_id": chosen_result_id,
                 "offset": page_offset,
                 "rows": [],
@@ -815,7 +968,7 @@ class DatabaseWorker(QThread):
         if chosen_result_id in getattr(self, "_invalid_table_previews", set()):
             return {
                 "ok": False,
-                "error": "This table preview may be stale after ROLLBACK TO SAVEPOINT. Refresh the table before filtering it.",
+                "error": "This table preview is stale and must be refreshed. Refresh the table before filtering it.",
             }
 
         view_id = uuid.uuid4().hex
@@ -1085,7 +1238,7 @@ class DatabaseWorker(QThread):
         if chosen_result_id in getattr(self, "_invalid_table_previews", set()):
             return {
                 "ok": False,
-                "error": "This table preview may be stale after ROLLBACK TO SAVEPOINT. Refresh it before sorting.",
+                "error": "This table preview is stale and must be refreshed. Refresh it before sorting.",
                 "result_id": chosen_result_id,
             }
 
@@ -1236,14 +1389,17 @@ class DatabaseWorker(QThread):
                 "error": str(exc),
                 "results": [],
                 "duration_ms": 0,
+                "statement_audit": [],
                 "transaction_open": bool(getattr(self._connection, "in_transaction", False)),
             }
         if not statements:
             return {
                 "ok": False, "error": "There is no SQL statement to execute.",
+                "statement_audit": [],
                 "transaction_open": bool(getattr(self._connection, "in_transaction", False)),
             }
         results: list[dict[str, Any]] = []
+        statement_audit: list[dict[str, Any]] = []
         preview_rollback_rows: list[dict[str, Any]] = []
         preview_restore_errors: list[str] = []
         preview_invalidated_result_ids: list[str] = []
@@ -1259,6 +1415,9 @@ class DatabaseWorker(QThread):
                 statement_start = time.perf_counter()
                 connection_lost = False
                 result_id: str | None = None
+                rows_fetched = 0
+                affected_rows: int | None = None
+                warning_count = 0
                 transaction_open_before = bool(
                     getattr(self._connection, "in_transaction", False)
                 )
@@ -1299,6 +1458,7 @@ class DatabaseWorker(QThread):
                                  for i, row in enumerate(serialized)],
                             )
                             count += len(serialized)
+                            rows_fetched = count
                             if count >= next_progress_row:
                                 self._report_activity(f"Fetched {count:,} result row(s) so far…")
                                 next_progress_row = ((count // 5000) + 1) * 5000
@@ -1314,6 +1474,7 @@ class DatabaseWorker(QThread):
                         })
                     else:
                         affected = max(0, int(cursor.rowcount))
+                        affected_rows = affected
                         result_id = uuid.uuid4().hex
                         rows = [["Statement executed", affected]]
                         self._save_rows(result_id, ["Result", "Affected rows"], sql, rows)
@@ -1349,8 +1510,26 @@ class DatabaseWorker(QThread):
                             # are now final and must not later be "rolled back" locally.
                             self._table_preview_undo.clear()
                             preview_transaction_finalized = True
+                    statement_audit.append({
+                        "statement_index": statement_number,
+                        "statement_count": len(statements),
+                        "status": "success",
+                        "duration_ms": int((time.perf_counter() - statement_start) * 1000),
+                        "rows_fetched": rows_fetched,
+                        "affected_rows": affected_rows,
+                        "warning_count": warning_count,
+                    })
                 except Exception as exc:
                     interrupted = is_query_interrupted(exc)
+                    statement_audit.append({
+                        "statement_index": statement_number,
+                        "statement_count": len(statements),
+                        "status": "interrupted" if interrupted else "failed",
+                        "duration_ms": int((time.perf_counter() - statement_start) * 1000),
+                        "rows_fetched": rows_fetched,
+                        "affected_rows": affected_rows,
+                        "warning_count": warning_count,
+                    })
                     connection_lost = is_connection_lost(exc)
                     if result_id is not None and self._spool is not None:
                         # A fetch/serialization failure must not leave an invisible partial
@@ -1368,6 +1547,21 @@ class DatabaseWorker(QThread):
                                 self._spool.rollback()
                             except Exception:
                                 pass
+                    preview_invalidation_reason = ""
+                    if connection_lost:
+                        connection_preview_state = self._close_connection(
+                            transaction_outcome_known=False
+                        )
+                        preview_invalidated_result_ids.extend(
+                            result_id
+                            for result_id in connection_preview_state.get(
+                                "preview_invalidated_result_ids", []
+                            )
+                            if result_id not in preview_invalidated_result_ids
+                        )
+                        preview_invalidation_reason = str(
+                            connection_preview_state.get("preview_invalidation_reason") or ""
+                        )
                     results.append({
                         "headers": ["Error"], "rows": [[safe_db_error(exc)]], "row_count": 1,
                         "kind": "error", "interrupted": interrupted,
@@ -1378,6 +1572,7 @@ class DatabaseWorker(QThread):
                     return {
                         "ok": False, "results": results, "error": safe_db_error(exc),
                         "interrupted": interrupted, "connection_lost": connection_lost,
+                        "statement_audit": statement_audit,
                         "duration_ms": int((time.perf_counter() - started) * 1000),
                         "transaction_open": False if connection_lost else bool(
                             getattr(self._connection, "in_transaction", False)
@@ -1385,26 +1580,18 @@ class DatabaseWorker(QThread):
                         "preview_rollback_rows": preview_rollback_rows,
                         "preview_restore_errors": preview_restore_errors,
                         "preview_invalidated_result_ids": preview_invalidated_result_ids,
+                        "preview_invalidation_reason": preview_invalidation_reason,
                         "preview_transaction_finalized": preview_transaction_finalized,
                     }
                 finally:
-                    try:
-                        cursor.close()
-                    finally:
-                        if connection_lost:
-                            preview_restore = self._close_connection()
-                            preview_rollback_rows.extend(
-                                preview_restore.get("preview_rollback_rows", [])
-                            )
-                            preview_restore_errors.extend(
-                                preview_restore.get("preview_restore_errors", [])
-                            )
+                    cursor.close()
         finally:
             with self._lock:
                 self._active_query = False
                 self._active_query_task_id = None
         return {
             "ok": True, "results": results,
+            "statement_audit": statement_audit,
             "duration_ms": int((time.perf_counter() - started) * 1000),
             "transaction_open": bool(getattr(self._connection, "in_transaction", False)),
             "preview_rollback_rows": preview_rollback_rows,
@@ -1483,6 +1670,384 @@ class DatabaseWorker(QThread):
             "columns_by_table": columns_by_table,
             "column_metadata_truncated": column_metadata_truncated,
         }
+
+    def _compare_schemas(self, source_schema: str, target_schema: str) -> dict[str, Any]:
+        """Compare table/view definitions and bounded structural metadata without writes."""
+        try:
+            source_schema, target_schema = validate_schema_pair(source_schema, target_schema)
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        if self._connection is None:
+            return {"ok": False, "error": "Not connected to a MySQL server."}
+
+        cursor = self._connection.cursor()
+        try:
+            cursor.execute(
+                "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA "
+                "WHERE SCHEMA_NAME IN (%s, %s)",
+                (source_schema, target_schema),
+            )
+            visible_schemas = {str(row[0]) for row in cursor.fetchall()}
+        finally:
+            cursor.close()
+        if source_schema not in visible_schemas or target_schema not in visible_schemas:
+            return {
+                "ok": False,
+                "error": (
+                    "Both schemas must exist and be visible to the current MySQL account. "
+                    "No schema objects were changed."
+                ),
+            }
+
+        objects_by_schema: dict[str, dict[str, dict[str, Any]]] = {
+            source_schema: {},
+            target_schema: {},
+        }
+        total_ddl_bytes = 0
+        total_metadata_rows = 0
+
+        def read_metadata(
+            schema: str, query: str, limit: int, section: str
+        ) -> list[tuple[Any, ...]] | dict[str, Any]:
+            """Fetch a bounded information_schema result; incomplete metadata fails closed."""
+            metadata_cursor = self._connection.cursor()
+            try:
+                metadata_cursor.execute(query, (schema, limit + 1))
+                rows = metadata_cursor.fetchall()
+            except Exception as exc:
+                return {
+                    "ok": False,
+                    "error": (
+                        f"Unable to read {section} metadata for {safe_identifier(schema)}: "
+                        f"{safe_db_error(exc)}. The comparison was stopped."
+                    ),
+                }
+            finally:
+                metadata_cursor.close()
+            if len(rows) > limit:
+                return {
+                    "ok": False,
+                    "error": (
+                        f"Schema {schema!r} exceeds the {limit:,}-row {section} metadata limit. "
+                        "Narrow the schema scope before comparing."
+                    ),
+                }
+            return rows
+
+        for schema in (source_schema, target_schema):
+            list_cursor = self._connection.cursor()
+            try:
+                list_cursor.execute(
+                    "SELECT TABLE_NAME, TABLE_TYPE FROM information_schema.TABLES "
+                    "WHERE TABLE_SCHEMA = %s ORDER BY TABLE_NAME LIMIT %s",
+                    (schema, MAX_SCHEMA_COMPARE_OBJECTS + 1),
+                )
+                object_rows = list_cursor.fetchall()
+            finally:
+                list_cursor.close()
+            if len(object_rows) > MAX_SCHEMA_COMPARE_OBJECTS:
+                return {
+                    "ok": False,
+                    "error": (
+                        f"Schema {schema!r} has more than {MAX_SCHEMA_COMPARE_OBJECTS:,} "
+                        "tables/views. Reduce the schema scope before comparing."
+                    ),
+                }
+
+            for table_name_value, table_type_value in object_rows:
+                object_name = str(table_name_value or "")
+                object_type = str(table_type_value or "").upper()
+                if object_name and object_type in {"BASE TABLE", "VIEW"}:
+                    objects_by_schema[schema][object_name] = {
+                        "type": object_type,
+                        "definition": "",
+                    }
+
+            metadata_specs = (
+                (
+                    "columns",
+                    "SELECT TABLE_NAME, COLUMN_NAME, ORDINAL_POSITION, COLUMN_TYPE, "
+                    "IS_NULLABLE, COLUMN_DEFAULT, EXTRA, CHARACTER_SET_NAME, COLLATION_NAME, "
+                    "COLUMN_COMMENT, GENERATION_EXPRESSION "
+                    "FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = %s "
+                    "ORDER BY TABLE_NAME, ORDINAL_POSITION LIMIT %s",
+                    MAX_SCHEMA_COMPARE_COLUMNS,
+                ),
+                (
+                    "indexes",
+                    "SELECT TABLE_NAME, INDEX_NAME, NON_UNIQUE, SEQ_IN_INDEX, COLUMN_NAME, "
+                    "COLLATION, SUB_PART, INDEX_TYPE FROM information_schema.STATISTICS "
+                    "WHERE TABLE_SCHEMA = %s ORDER BY TABLE_NAME, INDEX_NAME, SEQ_IN_INDEX LIMIT %s",
+                    MAX_SCHEMA_COMPARE_INDEX_COLUMNS,
+                ),
+                (
+                    "foreign keys",
+                    "SELECT TABLE_NAME, CONSTRAINT_NAME, COLUMN_NAME, ORDINAL_POSITION, "
+                    "REFERENCED_TABLE_SCHEMA, REFERENCED_TABLE_NAME, REFERENCED_COLUMN_NAME "
+                    "FROM information_schema.KEY_COLUMN_USAGE "
+                    "WHERE CONSTRAINT_SCHEMA = %s AND REFERENCED_TABLE_NAME IS NOT NULL "
+                    "ORDER BY TABLE_NAME, CONSTRAINT_NAME, ORDINAL_POSITION LIMIT %s",
+                    MAX_SCHEMA_COMPARE_FOREIGN_KEYS,
+                ),
+                (
+                    "foreign key rules",
+                    "SELECT TABLE_NAME, CONSTRAINT_NAME, MATCH_OPTION, UPDATE_RULE, DELETE_RULE "
+                    "FROM information_schema.REFERENTIAL_CONSTRAINTS "
+                    "WHERE CONSTRAINT_SCHEMA = %s ORDER BY TABLE_NAME, CONSTRAINT_NAME LIMIT %s",
+                    MAX_SCHEMA_COMPARE_FOREIGN_KEYS,
+                ),
+            )
+            metadata: dict[str, list[tuple[Any, ...]]] = {}
+            for section, query, limit in metadata_specs:
+                rows_or_error = read_metadata(schema, query, limit, section)
+                if isinstance(rows_or_error, dict):
+                    return rows_or_error
+                metadata[section] = rows_or_error
+                total_metadata_rows += len(rows_or_error)
+            if total_metadata_rows > (
+                MAX_SCHEMA_COMPARE_COLUMNS
+                + MAX_SCHEMA_COMPARE_INDEX_COLUMNS
+                + (MAX_SCHEMA_COMPARE_FOREIGN_KEYS * 2)
+            ) * 2:
+                return {
+                    "ok": False,
+                    "error": "Combined schema metadata exceeded the bounded comparison budget.",
+                }
+
+            structures: dict[str, dict[str, Any]] = {}
+            for row in metadata["columns"]:
+                (
+                    table_name, column_name, position, column_type, nullable, default,
+                    extra, charset, collation, comment, generation_expression,
+                ) = row
+                table = str(table_name or "")
+                if table not in objects_by_schema[schema]:
+                    continue
+                structure = structures.setdefault(
+                    table, {"columns": [], "indexes_by_name": {}, "foreign_keys_by_name": {}}
+                )
+                structure["columns"].append({
+                    "name": str(column_name or ""),
+                    "position": int(position or 0),
+                    "column_type": str(column_type or ""),
+                    "nullable": str(nullable or ""),
+                    "default": None if default is None else str(default),
+                    "extra": str(extra or ""),
+                    "character_set": str(charset or ""),
+                    "collation": str(collation or ""),
+                    "comment": str(comment or ""),
+                    "generation_expression": str(generation_expression or ""),
+                })
+
+            for row in metadata["indexes"]:
+                (
+                    table_name, index_name, non_unique, sequence, column_name,
+                    collation, prefix_length, index_type,
+                ) = row
+                table = str(table_name or "")
+                if table not in objects_by_schema[schema]:
+                    continue
+                structure = structures.setdefault(
+                    table, {"columns": [], "indexes_by_name": {}, "foreign_keys_by_name": {}}
+                )
+                index_key = str(index_name or "")
+                index = structure["indexes_by_name"].setdefault(index_key, {
+                    "name": index_key,
+                    "unique": int(non_unique or 0) == 0,
+                    "index_type": str(index_type or ""),
+                    "columns": [],
+                })
+                index["columns"].append({
+                    "name": "" if column_name is None else str(column_name),
+                    "collation": "" if collation is None else str(collation),
+                    "prefix_length": None if prefix_length is None else int(prefix_length),
+                    "position": int(sequence or 0),
+                })
+
+            for row in metadata["foreign keys"]:
+                (
+                    table_name, constraint_name, column_name, ordinal_position,
+                    referenced_schema, referenced_table, referenced_column,
+                ) = row
+                table = str(table_name or "")
+                if table not in objects_by_schema[schema]:
+                    continue
+                structure = structures.setdefault(
+                    table, {"columns": [], "indexes_by_name": {}, "foreign_keys_by_name": {}}
+                )
+                constraint_key = str(constraint_name or "")
+                foreign_key = structure["foreign_keys_by_name"].setdefault(constraint_key, {
+                    "name": constraint_key,
+                    "columns": [],
+                    "referenced_schema": str(referenced_schema or ""),
+                    "referenced_table": str(referenced_table or ""),
+                    "referenced_columns": [],
+                })
+                foreign_key["columns"].append({
+                    "name": str(column_name or ""),
+                    "position": int(ordinal_position or 0),
+                })
+                foreign_key["referenced_columns"].append({
+                    "name": str(referenced_column or ""),
+                    "position": int(ordinal_position or 0),
+                })
+
+            for row in metadata["foreign key rules"]:
+                table_name, constraint_name, match_option, update_rule, delete_rule = row
+                table = str(table_name or "")
+                structure = structures.get(table)
+                foreign_key = (
+                    structure.get("foreign_keys_by_name", {}).get(str(constraint_name or ""))
+                    if structure is not None else None
+                )
+                if foreign_key is None:
+                    continue
+                foreign_key["match_option"] = str(match_option or "")
+                foreign_key["update_rule"] = str(update_rule or "")
+                foreign_key["delete_rule"] = str(delete_rule or "")
+
+            for table, structure in structures.items():
+                indexes = list(structure.pop("indexes_by_name").values())
+                foreign_keys = list(structure.pop("foreign_keys_by_name").values())
+                for index in indexes:
+                    index["columns"].sort(key=lambda item: item["position"])
+                    for column in index["columns"]:
+                        column.pop("position", None)
+                for foreign_key in foreign_keys:
+                    foreign_key["columns"].sort(key=lambda item: item["position"])
+                    foreign_key["referenced_columns"].sort(key=lambda item: item["position"])
+                    for column in foreign_key["columns"] + foreign_key["referenced_columns"]:
+                        column.pop("position", None)
+                structures[table]["indexes"] = sorted(indexes, key=lambda item: item["name"].casefold())
+                structures[table]["foreign_keys"] = sorted(
+                    foreign_keys, key=lambda item: item["name"].casefold()
+                )
+                structures[table]["columns"].sort(key=lambda item: item["position"])
+                objects_by_schema[schema][table]["structure"] = structures[table]
+
+            for object_name, object_info in objects_by_schema[schema].items():
+                object_type = str(object_info.get("type") or "").upper()
+                if object_type != "BASE TABLE":
+                    continue
+                keyword = "TABLE"
+                ddl_cursor = self._connection.cursor()
+                try:
+                    ddl_cursor.execute(
+                        f"SHOW CREATE {keyword} "
+                        f"{safe_identifier(schema)}.{safe_identifier(object_name)}"
+                    )
+                    description = list(ddl_cursor.description or [])
+                    row = ddl_cursor.fetchone()
+                finally:
+                    ddl_cursor.close()
+                if not row:
+                    return {
+                        "ok": False,
+                        "error": (
+                            f"MySQL did not return a CREATE definition for "
+                            f"{safe_identifier(schema)}.{safe_identifier(object_name)}. "
+                            "Check metadata privileges and retry."
+                        ),
+                    }
+                ddl_index = next(
+                    (
+                        index for index, field in enumerate(description)
+                        if str(field[0]).casefold().startswith("create ")
+                    ),
+                    1 if len(row) > 1 else None,
+                )
+                if ddl_index is None or ddl_index >= len(row):
+                    return {
+                        "ok": False,
+                        "error": (
+                            f"MySQL returned an unexpected SHOW CREATE response for "
+                            f"{safe_identifier(schema)}.{safe_identifier(object_name)}."
+                        ),
+                    }
+                definition = str(row[ddl_index] or "")
+                if not definition.strip():
+                    return {
+                        "ok": False,
+                        "error": (
+                            f"MySQL returned an empty CREATE definition for "
+                            f"{safe_identifier(schema)}.{safe_identifier(object_name)}. "
+                            "The comparison was stopped rather than treating missing metadata as identical."
+                        ),
+                    }
+                size = len(definition.encode("utf-8"))
+                if size > MAX_SCHEMA_COMPARE_DDL_BYTES:
+                    return {
+                        "ok": False,
+                        "error": f"The DDL for {object_name!r} exceeds the comparison size limit.",
+                    }
+                total_ddl_bytes += size
+                if total_ddl_bytes > MAX_SCHEMA_COMPARE_DDL_BYTES:
+                    return {
+                        "ok": False,
+                        "error": (
+                            "The combined schema definitions exceed the 8 MiB comparison limit. "
+                            "Narrow the schema scope before retrying."
+                        ),
+                    }
+                object_info["definition"] = definition
+
+            # Views need their own SHOW CREATE statement and remain non-generatable.
+            for object_name, object_info in objects_by_schema[schema].items():
+                if str(object_info.get("type") or "").upper() != "VIEW":
+                    continue
+                ddl_cursor = self._connection.cursor()
+                try:
+                    ddl_cursor.execute(
+                        f"SHOW CREATE VIEW {safe_identifier(schema)}.{safe_identifier(object_name)}"
+                    )
+                    description = list(ddl_cursor.description or [])
+                    row = ddl_cursor.fetchone()
+                finally:
+                    ddl_cursor.close()
+                if not row:
+                    return {
+                        "ok": False,
+                        "error": f"MySQL did not return a CREATE VIEW definition for {safe_identifier(schema)}.{safe_identifier(object_name)}.",
+                    }
+                ddl_index = next(
+                    (
+                        index for index, field in enumerate(description)
+                        if str(field[0]).casefold().startswith("create ")
+                    ),
+                    1 if len(row) > 1 else None,
+                )
+                if ddl_index is None or ddl_index >= len(row):
+                    return {
+                        "ok": False,
+                        "error": f"MySQL returned an unexpected SHOW CREATE VIEW response for {safe_identifier(schema)}.{safe_identifier(object_name)}.",
+                    }
+                definition = str(row[ddl_index] or "")
+                if not definition.strip():
+                    return {
+                        "ok": False,
+                        "error": f"MySQL returned an empty CREATE VIEW definition for {safe_identifier(schema)}.{safe_identifier(object_name)}.",
+                    }
+                total_ddl_bytes += len(definition.encode("utf-8"))
+                if total_ddl_bytes > MAX_SCHEMA_COMPARE_DDL_BYTES:
+                    return {
+                        "ok": False,
+                        "error": "The combined schema definitions exceed the 8 MiB comparison limit.",
+                    }
+                object_info["definition"] = definition
+
+        try:
+            comparison = compare_schema_object_maps(
+                source_schema,
+                target_schema,
+                objects_by_schema[source_schema],
+                objects_by_schema[target_schema],
+            )
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        comparison["ddl_bytes_read"] = total_ddl_bytes
+        comparison["metadata_rows_read"] = total_metadata_rows
+        comparison["read_only"] = True
+        return comparison
 
     def _inspect_schema_object(
         self, schema: str, table: str, object_type: str = ""
@@ -1864,7 +2429,7 @@ class DatabaseWorker(QThread):
         if result_id in self._invalid_table_previews:
             return {
                 "ok": False,
-                "error": "This table preview may be stale after ROLLBACK TO SAVEPOINT. Refresh the table before paging.",
+                "error": "This table preview is stale and must be refreshed. Refresh the table before paging.",
                 "result_id": result_id,
             }
         state = self._table_preview_states.get(result_id)
@@ -2246,7 +2811,7 @@ class DatabaseWorker(QThread):
         if result_id in getattr(self, "_invalid_table_previews", set()):
             return {
                 "ok": False,
-                "error": "This table preview may be stale after ROLLBACK TO SAVEPOINT. Refresh the table before editing.",
+                "error": "This table preview is stale and must be refreshed. Refresh the table before editing.",
                 "transaction_open": bool(getattr(connection, "in_transaction", False))
                 if connection is not None else False,
             }
@@ -2531,7 +3096,9 @@ class DatabaseWorker(QThread):
                 "preview_restore_errors": [],
             }
             if connection_lost:
-                preview_restore = self._close_connection()
+                preview_restore = self._close_connection(
+                    transaction_outcome_known=False
+                )
             try:
                 transaction_open = bool(getattr(connection, "in_transaction", False))
             except Exception:
@@ -2556,7 +3123,7 @@ class DatabaseWorker(QThread):
         if result_id in getattr(self, "_invalid_table_previews", set()):
             return {
                 "ok": False,
-                "error": "This table preview may be stale after ROLLBACK TO SAVEPOINT. Refresh the table before exporting.",
+                "error": "This table preview is stale and must be refreshed. Refresh the table before exporting.",
             }
         if self._spool is None:
             return {"ok": False, "error": "The result cache is no longer available."}
@@ -2679,7 +3246,7 @@ class DatabaseWorker(QThread):
             return {
                 "ok": False,
                 "error": (
-                    "This table preview may be stale after ROLLBACK TO SAVEPOINT. "
+                    "This table preview is stale and must be refreshed. "
                     "Refresh the table before exporting."
                 ),
             }
@@ -2834,7 +3401,7 @@ class DatabaseWorker(QThread):
             return {
                 "ok": False,
                 "error": (
-                    "This table preview may be stale after ROLLBACK TO SAVEPOINT. "
+                    "This table preview is stale and must be refreshed. "
                     "Refresh the table before exporting."
                 ),
             }

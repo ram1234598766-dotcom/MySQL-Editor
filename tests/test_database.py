@@ -1,6 +1,7 @@
 import json
 from mysql_editor.database import (
-    DatabaseWorker, RESULT_PAGE_ROWS, is_connection_lost, is_query_interrupted, safe_db_error,
+    DatabaseWorker, RESULT_PAGE_ROWS, is_connection_lost, is_query_interrupted,
+    parse_dashboard_status_rows, safe_db_error,
 )
 
 
@@ -17,13 +18,15 @@ def test_automatic_tls_does_not_require_an_explicit_certificate_file():
     assert "ssl_ca" not in options
 
 
-def test_strict_tls_enables_certificate_and_hostname_verification():
+def test_strict_tls_enables_certificate_and_hostname_verification(tmp_path):
+    ca_file = tmp_path / "private-ca.pem"
+    ca_file.write_text("test certificate placeholder", encoding="utf-8")
     options = DatabaseWorker._connect_options({
         "host": "db.example.invalid",
         "username": "test",
         "password": "not-stored",
         "tls_mode": "Verify server identity",
-        "ca_file": "/not/used/in/this/pure-unit-test.pem",
+        "ca_file": str(ca_file),
     })
     assert options["ssl_verify_cert"] is True
     assert options["ssl_verify_identity"] is True
@@ -1156,6 +1159,17 @@ def test_mid_fetch_disconnect_discards_partial_spool_and_closes_session():
             values_json TEXT NOT NULL, PRIMARY KEY(result_id,row_idx)
         );
     """)
+    preview_id = "cached-preview-with-uncertain-transaction"
+    worker._spool.execute(
+        "INSERT INTO result_meta VALUES(?,?,?,?)",
+        (preview_id, json.dumps(["id", "value"]), "Preview analytics.items", 1),
+    )
+    worker._spool.execute(
+        "INSERT INTO result_rows VALUES(?,?,?)",
+        (preview_id, 0, json.dumps([1, "edited locally"])),
+    )
+    worker._spool.commit()
+    worker._table_preview_undo[(preview_id, 0)] = [1, "original"]
     try:
         result = worker._execute_script("SELECT value FROM large_table;")
         assert result["ok"] is False
@@ -1163,8 +1177,23 @@ def test_mid_fetch_disconnect_discards_partial_spool_and_closes_session():
         assert result["transaction_open"] is False
         assert len(result["results"]) == 1
         assert result["results"][0]["kind"] == "error"
-        assert worker._spool.execute("SELECT COUNT(*) FROM result_meta").fetchone()[0] == 0
-        assert worker._spool.execute("SELECT COUNT(*) FROM result_rows").fetchone()[0] == 0
+        assert worker._spool.execute(
+            "SELECT COUNT(*) FROM result_meta WHERE statement = 'SELECT value FROM large_table'"
+        ).fetchone()[0] == 0
+        assert worker._spool.execute(
+            "SELECT COUNT(*) FROM result_rows WHERE result_id != ?",
+            (preview_id,),
+        ).fetchone()[0] == 0
+        assert result["preview_invalidated_result_ids"] == [preview_id]
+        assert "transaction outcome may have been uncertain" in result["preview_invalidation_reason"]
+        assert preview_id in worker._invalid_table_previews
+        assert worker._table_preview_undo == {}
+        cached_row = worker._spool.execute(
+            "SELECT values_json FROM result_rows WHERE result_id=? AND row_idx=0",
+            (preview_id,),
+        ).fetchone()
+        assert json.loads(cached_row[0]) == [1, "edited locally"]
+        assert result["preview_rollback_rows"] == []
         assert connection.closed is True
         assert connection.cursor_object.closed is True
         assert worker._connection is None
@@ -2330,12 +2359,12 @@ def test_rollback_to_savepoint_invalidates_preview_until_refreshed(tmp_path):
             "new_value": "must not be accepted",
         })
         assert rejected_edit["ok"] is False
-        assert "stale after ROLLBACK TO SAVEPOINT" in rejected_edit["error"]
+        assert "table preview is stale" in rejected_edit["error"]
 
         export_path = tmp_path / "stale-preview.csv"
         rejected_export = worker._export_csv(result_id, str(export_path))
         assert rejected_export["ok"] is False
-        assert "stale after ROLLBACK TO SAVEPOINT" in rejected_export["error"]
+        assert "table preview is stale" in rejected_export["error"]
         assert not export_path.exists()
 
         # A later full rollback still restores the transaction-start snapshot, but the
@@ -2637,3 +2666,617 @@ def test_prepare_result_sort_processes_large_results_in_batches_and_reports_prog
     finally:
         spool.close()
 
+
+
+
+def test_parse_dashboard_status_rows_extracts_only_allowlisted_numeric_counters():
+    rows = [
+        ("Uptime", "86400"),
+        ("Threads_connected", "12"),
+        ("Threads_running", "3"),
+        ("Max_used_connections", "24"),
+        ("Questions", "18000"),
+        ("Slow_queries", "5"),
+        ("Connections", "93"),
+        ("Bytes_received", "4096"),
+        ("Bytes_sent", "8192"),
+        ("Aborted_connects", "1"),
+        ("Ssl_cipher", "TLS_AES_256_GCM_SHA384"),
+        ("Uptime_since_flush_status", "invalid"),
+        ("Threads_connected", "-1"),
+        ("Questions", None),
+        ("Malformed row",),
+    ]
+
+    metrics = parse_dashboard_status_rows(rows)
+
+    assert metrics == {
+        "uptime_seconds": 86400,
+        "threads_connected": 12,
+        "threads_running": 3,
+        "max_used_connections": 24,
+        "questions": 18000,
+        "slow_queries": 5,
+        "connections": 93,
+        "bytes_received": 4096,
+        "bytes_sent": 8192,
+        "aborted_connects": 1,
+    }
+
+
+def test_dashboard_metrics_worker_reads_mysql_status_on_worker_connection():
+    class Cursor:
+        def __init__(self):
+            self.executed = []
+            self.closed = False
+
+        def execute(self, statement):
+            self.executed.append(statement)
+
+        def fetchall(self):
+            return [("Uptime", "42"), ("Threads_running", "2"), ("Password_echo", "secret")]
+
+        def close(self):
+            self.closed = True
+
+    class Connection:
+        def __init__(self):
+            self.created_cursor = Cursor()
+
+        def cursor(self):
+            return self.created_cursor
+
+    worker = DatabaseWorker()
+    connection = Connection()
+    worker._connection = connection
+
+    result = worker._dispatch("dashboard_metrics", {})
+
+    assert result["ok"] is True
+    assert result["metrics"] == {"uptime_seconds": 42, "threads_running": 2}
+    assert result["observed_at"]
+    assert connection.created_cursor.executed == ["SHOW GLOBAL STATUS"]
+    assert connection.created_cursor.closed is True
+
+
+
+def test_unknown_tls_policy_is_rejected_instead_of_downgraded():
+    import pytest
+
+    with pytest.raises(ValueError, match="Unknown MySQL TLS policy"):
+        DatabaseWorker._connect_options({
+            "host": "db.example.test",
+            "username": "app",
+            "tls_mode": "best-effort",
+        })
+
+
+def test_strict_tls_rejects_missing_ca_file(tmp_path):
+    import pytest
+
+    with pytest.raises(ValueError, match="CA certificate file"):
+        DatabaseWorker._connect_options({
+            "host": "db.example.test",
+            "username": "app",
+            "tls_mode": "Verify server identity",
+            "ca_file": str(tmp_path / "missing.pem"),
+        })
+
+
+def test_connection_options_reject_invalid_ports_and_timeouts():
+    import pytest
+
+    valid = {
+        "host": "db.example.test",
+        "username": "app",
+        "tls_mode": "Automatic TLS",
+    }
+    for field, value, message in (
+        ("port", 0, "port must be between"),
+        ("port", 65536, "port must be between"),
+        ("port", True, "port must be an integer"),
+        ("read_timeout", 4, "read_timeout must be between"),
+        ("write_timeout", "unbounded", "write_timeout must be an integer"),
+    ):
+        with pytest.raises(ValueError, match=message):
+            DatabaseWorker._connect_options({**valid, field: value})
+
+
+def test_connection_options_require_host_and_username():
+    import pytest
+
+    for override, message in (
+        ({"host": "   "}, "hostname or IP address"),
+        ({"username": ""}, "username"),
+    ):
+        config = {
+            "host": "db.example.test",
+            "username": "app",
+            **override,
+        }
+        with pytest.raises(ValueError, match=message):
+            DatabaseWorker._connect_options(config)
+
+
+def test_connection_options_normalize_valid_timeout_and_port_strings():
+    options = DatabaseWorker._connect_options({
+        "host": " db.example.test ",
+        "username": " app ",
+        "port": "3307",
+        "read_timeout": "120",
+        "write_timeout": 45,
+        "tls_mode": "Automatic TLS",
+    })
+
+    assert options["host"] == "db.example.test"
+    assert options["user"] == "app"
+    assert options["port"] == 3307
+    assert options["read_timeout"] == 120
+    assert options["write_timeout"] == 45
+    assert options["allow_local_infile"] is False
+
+
+
+def test_production_connection_requires_strict_server_identity_tls():
+    import pytest
+
+    base = {
+        "host": "mysql.prod.example",
+        "username": "operator",
+        "environment": "Production",
+    }
+    for tls_mode in ("Automatic TLS", "Disabled"):
+        with pytest.raises(ValueError, match="Production connection profiles require"):
+            DatabaseWorker._connect_options({**base, "tls_mode": tls_mode})
+
+    options = DatabaseWorker._connect_options({
+        **base,
+        "tls_mode": "Verify server identity",
+    })
+    assert options["ssl_disabled"] is False
+    assert options["ssl_verify_cert"] is True
+    assert options["ssl_verify_identity"] is True
+
+
+def test_production_tls_policy_is_case_insensitive_for_environment_label():
+    import pytest
+
+    with pytest.raises(ValueError, match="Production connection profiles require"):
+        DatabaseWorker._connect_options({
+            "host": "mysql.prod.example",
+            "username": "operator",
+            "environment": " production ",
+            "tls_mode": "Automatic TLS",
+        })
+
+
+
+def test_execute_script_returns_per_statement_audit_metadata_without_sql_text():
+    worker = DatabaseWorker()
+    worker._initialize_result_spool()
+
+    class Cursor:
+        def __init__(self):
+            self.with_rows = False
+            self.rowcount = -1
+            self.warning_count = 0
+            self.description = None
+            self._sent_rows = False
+
+        def execute(self, sql):
+            if sql.lstrip().upper().startswith("SELECT"):
+                self.with_rows = True
+                self.description = [("value",)]
+                self.rowcount = -1
+            else:
+                self.with_rows = False
+                self.description = None
+                self.rowcount = 3
+            self.warning_count = 2
+
+        def fetchmany(self, _size):
+            if self.with_rows and not self._sent_rows:
+                self._sent_rows = True
+                return [(1,), (2,)]
+            return []
+
+        def close(self):
+            pass
+
+    class Connection:
+        in_transaction = False
+
+        def cursor(self):
+            return Cursor()
+
+        def close(self):
+            pass
+
+    worker._connection = Connection()
+    sql = "SELECT 'private-value' AS value; UPDATE accounts SET state='private-value'"
+    try:
+        result = worker._execute_script(sql)
+        assert result["ok"] is True
+        events = result["statement_audit"]
+        assert len(events) == 2
+        assert events[0]["statement_index"] == 1 and events[0]["status"] == "success"
+        assert events[0]["rows_fetched"] == 2
+        assert events[0]["affected_rows"] is None and events[0]["warning_count"] == 2
+        assert events[1]["statement_index"] == 2 and events[1]["status"] == "success"
+        assert events[1]["rows_fetched"] == 0 and events[1]["affected_rows"] == 3
+        serialized = repr(events)
+        assert "private-value" not in serialized
+        assert "SELECT" not in serialized and "UPDATE" not in serialized
+        assert "sql" not in {key for event in events for key in event}
+    finally:
+        worker._cleanup_resources()
+
+
+def test_execute_script_audit_marks_failed_statement_and_preserves_prior_success():
+    worker = DatabaseWorker()
+    worker._initialize_result_spool()
+
+    class Cursor:
+        def __init__(self):
+            self.with_rows = False
+            self.rowcount = 0
+            self.warning_count = 0
+            self.description = None
+            self.sent = False
+
+        def execute(self, sql):
+            if sql.lstrip().upper().startswith("SELECT"):
+                self.with_rows = True
+                self.description = [("value",)]
+                self.rowcount = -1
+            else:
+                raise RuntimeError("synthetic driver failure")
+
+        def fetchmany(self, _size):
+            if self.with_rows and not self.sent:
+                self.sent = True
+                return [(1,)]
+            return []
+
+        def close(self):
+            pass
+
+    class Connection:
+        in_transaction = False
+
+        def cursor(self):
+            return Cursor()
+
+        def close(self):
+            pass
+
+    worker._connection = Connection()
+    try:
+        result = worker._execute_script("SELECT 1; UPDATE t SET x=2")
+        assert result["ok"] is False
+        events = result["statement_audit"]
+        assert [item["status"] for item in events] == ["success", "failed"]
+        assert [item["statement_index"] for item in events] == [1, 2]
+        assert all("sql" not in item for item in events)
+    finally:
+        worker._cleanup_resources()
+
+
+
+def test_compare_schemas_reads_create_metadata_and_never_executes_migration():
+    worker = DatabaseWorker()
+    q = chr(96)
+    schema_rows = [("source",), ("target",)]
+    object_rows = {
+        "source": [("only_here", "BASE TABLE"), ("shared", "BASE TABLE")],
+        "target": [("shared", "BASE TABLE"), ("target_only", "BASE TABLE")],
+    }
+    definitions = {
+        ("source", "only_here"): f"CREATE TABLE {q}only_here{q} ({q}id{q} int) ENGINE=InnoDB",
+        ("source", "shared"): f"CREATE TABLE {q}shared{q} ({q}id{q} int) ENGINE=InnoDB",
+        ("target", "shared"): f"CREATE TABLE {q}shared{q} ({q}id{q} bigint) ENGINE=InnoDB",
+        ("target", "target_only"): f"CREATE TABLE {q}target_only{q} ({q}id{q} int) ENGINE=InnoDB",
+    }
+    executed = []
+
+    class Cursor:
+        def __init__(self):
+            self.description = []
+            self.rows = []
+            self.row = None
+
+        def execute(self, query, params=None):
+            executed.append((query, params))
+            self.rows = []
+            self.row = None
+            if "FROM information_schema.SCHEMATA" in query:
+                self.description = [("SCHEMA_NAME",)]
+                self.rows = schema_rows
+            elif "FROM information_schema.TABLES" in query:
+                schema = params[0]
+                self.description = [("TABLE_NAME",), ("TABLE_TYPE",)]
+                self.rows = object_rows[schema]
+            elif (
+                "FROM information_schema.COLUMNS" in query
+                or "FROM information_schema.STATISTICS" in query
+                or "FROM information_schema.KEY_COLUMN_USAGE" in query
+                or "FROM information_schema.REFERENTIAL_CONSTRAINTS" in query
+            ):
+                self.rows = []
+            elif query.startswith("SHOW CREATE TABLE"):
+                if f"{q}source{q}." in query:
+                    schema = "source"
+                else:
+                    schema = "target"
+                object_name = next(
+                    name for name, _kind in object_rows[schema] if f".{q}{name}{q}" in query
+                )
+                self.description = [("Table",), ("Create Table",)]
+                self.row = (object_name, definitions[(schema, object_name)])
+            else:
+                raise AssertionError(f"Unexpected comparison SQL: {query}")
+
+        def fetchall(self):
+            return list(self.rows)
+
+        def fetchone(self):
+            return self.row
+
+        def close(self):
+            pass
+
+    class Connection:
+        def cursor(self):
+            return Cursor()
+
+    worker._connection = Connection()
+    result = worker._dispatch(
+        "compare_schemas",
+        {"source_schema": "source", "target_schema": "target"},
+    )
+    assert result["ok"] is True
+    assert result["counts"]["source_only"] == 1
+    assert result["counts"]["target_only"] == 1
+    assert result["counts"]["changed"] == 1
+    assert result["generated_table_count"] == 1
+    assert f"CREATE TABLE {q}target{q}.{q}only_here{q}" in result["migration_sql"]
+    assert "target_only" not in result["migration_sql"]
+    assert all(
+        query.startswith("SELECT ") or query.startswith("SHOW CREATE ")
+        for query, _params in executed
+    )
+    assert result["read_only"] is True
+
+
+def test_compare_schemas_rejects_same_schema_before_database_access():
+    worker = DatabaseWorker()
+    result = worker._dispatch(
+        "compare_schemas",
+        {"source_schema": "production", "target_schema": "PRODUCTION"},
+    )
+    assert result["ok"] is False
+    assert "different" in result["error"].lower()
+
+
+def test_compare_schemas_stops_when_schema_exceeds_object_limit():
+    from mysql_editor.schema_compare import MAX_SCHEMA_COMPARE_OBJECTS
+
+    worker = DatabaseWorker()
+    class Cursor:
+        description = []
+
+        def execute(self, query, params=None):
+            self.query = query
+            self.params = params
+
+        def fetchall(self):
+            if "information_schema.SCHEMATA" in self.query:
+                return [("source",), ("target",)]
+            if "information_schema.TABLES" in self.query:
+                return [(f"table_{index}", "BASE TABLE") for index in range(MAX_SCHEMA_COMPARE_OBJECTS + 1)]
+            return []
+
+        def close(self):
+            pass
+
+    class Connection:
+        def cursor(self):
+            return Cursor()
+
+    worker._connection = Connection()
+    result = worker._compare_schemas("source", "target")
+    assert result["ok"] is False
+    assert "500" in result["error"]
+
+
+
+def test_compare_schemas_rejects_empty_create_definition_as_incomplete_metadata():
+    worker = DatabaseWorker()
+
+    class Cursor:
+        def __init__(self):
+            self.description = []
+            self.rows = []
+            self.row = None
+
+        def execute(self, query, params=None):
+            if "information_schema.SCHEMATA" in query:
+                self.rows = [("source",), ("target",)]
+            elif "information_schema.TABLES" in query:
+                self.rows = [("missing_ddl", "BASE TABLE")] if params[0] == "source" else []
+            elif (
+                "FROM information_schema.COLUMNS" in query
+                or "FROM information_schema.STATISTICS" in query
+                or "FROM information_schema.KEY_COLUMN_USAGE" in query
+                or "FROM information_schema.REFERENTIAL_CONSTRAINTS" in query
+            ):
+                self.rows = []
+            elif query.startswith("SHOW CREATE TABLE"):
+                self.description = [("Table",), ("Create Table",)]
+                self.row = ("missing_ddl", "")
+            else:
+                raise AssertionError(f"Unexpected comparison SQL: {query}")
+
+        def fetchall(self):
+            return list(self.rows)
+
+        def fetchone(self):
+            return self.row
+
+        def close(self):
+            pass
+
+    class Connection:
+        def cursor(self):
+            return Cursor()
+
+    worker._connection = Connection()
+    result = worker._compare_schemas("source", "target")
+    assert result["ok"] is False
+    assert "empty CREATE definition" in result["error"]
+
+
+def test_compare_schemas_reads_columns_indexes_and_fk_dependencies_for_ordered_draft():
+    worker = DatabaseWorker()
+    q = chr(96)
+    executed = []
+    source_tables = [("child", "BASE TABLE"), ("parent", "BASE TABLE")]
+
+    class Cursor:
+        def __init__(self):
+            self.description = []
+            self.rows = []
+            self.row = None
+
+        def execute(self, query, params=None):
+            executed.append((query, params))
+            self.rows = []
+            self.row = None
+            if "FROM information_schema.SCHEMATA" in query:
+                self.rows = [("source",), ("target",)]
+            elif "FROM information_schema.TABLES" in query:
+                self.description = [("TABLE_NAME",), ("TABLE_TYPE",)]
+                self.rows = source_tables if params[0] == "source" else []
+            elif "FROM information_schema.COLUMNS" in query:
+                self.description = [(name,) for name in (
+                    "TABLE_NAME", "COLUMN_NAME", "ORDINAL_POSITION", "COLUMN_TYPE",
+                    "IS_NULLABLE", "COLUMN_DEFAULT", "EXTRA", "CHARACTER_SET_NAME",
+                    "COLLATION_NAME", "COLUMN_COMMENT", "GENERATION_EXPRESSION",
+                )]
+                if params[0] == "source":
+                    self.rows = [
+                        ("parent", "id", 1, "int", "NO", None, "", None, None, "", ""),
+                        ("child", "parent_id", 1, "int", "YES", None, "", None, None, "", ""),
+                    ]
+            elif "FROM information_schema.STATISTICS" in query:
+                self.description = [(name,) for name in (
+                    "TABLE_NAME", "INDEX_NAME", "NON_UNIQUE", "SEQ_IN_INDEX",
+                    "COLUMN_NAME", "COLLATION", "SUB_PART", "INDEX_TYPE",
+                )]
+                if params[0] == "source":
+                    self.rows = [("parent", "PRIMARY", 0, 1, "id", "A", None, "BTREE")]
+            elif "FROM information_schema.KEY_COLUMN_USAGE" in query:
+                self.description = [(name,) for name in (
+                    "TABLE_NAME", "CONSTRAINT_NAME", "COLUMN_NAME", "ORDINAL_POSITION",
+                    "REFERENCED_TABLE_SCHEMA", "REFERENCED_TABLE_NAME", "REFERENCED_COLUMN_NAME",
+                )]
+                if params[0] == "source":
+                    self.rows = [("child", "fk_parent", "parent_id", 1, "source", "parent", "id")]
+            elif "FROM information_schema.REFERENTIAL_CONSTRAINTS" in query:
+                self.description = [(name,) for name in (
+                    "TABLE_NAME", "CONSTRAINT_NAME", "MATCH_OPTION", "UPDATE_RULE", "DELETE_RULE",
+                )]
+                if params[0] == "source":
+                    self.rows = [("child", "fk_parent", "NONE", "CASCADE", "RESTRICT")]
+            elif query.startswith("SHOW CREATE TABLE"):
+                self.description = [("Table",), ("Create Table",)]
+                table = "parent" if f".{q}parent{q}" in query else "child"
+                if table == "parent":
+                    definition = f"CREATE TABLE {q}parent{q} ({q}id{q} int NOT NULL) ENGINE=InnoDB"
+                else:
+                    definition = (
+                        f"CREATE TABLE {q}child{q} ({q}parent_id{q} int, "
+                        f"CONSTRAINT {q}fk_parent{q} FOREIGN KEY ({q}parent_id{q}) "
+                        f"REFERENCES {q}parent{q} ({q}id{q})) ENGINE=InnoDB"
+                    )
+                self.row = (table, definition)
+            else:
+                raise AssertionError(f"Unexpected comparison SQL: {query}")
+
+        def fetchall(self):
+            return list(self.rows)
+
+        def fetchone(self):
+            return self.row
+
+        def close(self):
+            pass
+
+    class Connection:
+        def cursor(self):
+            return Cursor()
+
+    worker._connection = Connection()
+    result = worker._compare_schemas("source", "target")
+
+    assert result["ok"] is True
+    assert result["generated_table_count"] == 2
+    assert result["dependency_order"] == ["parent", "child"]
+    assert f"REFERENCES {q}target{q}.{q}parent{q}" in result["migration_sql"]
+    assert any("information_schema.COLUMNS" in query for query, _params in executed)
+    assert any("information_schema.STATISTICS" in query for query, _params in executed)
+    assert any("information_schema.KEY_COLUMN_USAGE" in query for query, _params in executed)
+    assert all(
+        query.startswith("SELECT ") or query.startswith("SHOW CREATE ")
+        for query, _params in executed
+    )
+    assert result["read_only"] is True
+
+
+def test_compare_schemas_fails_closed_when_structural_metadata_is_unavailable():
+    worker = DatabaseWorker()
+    executed = []
+
+    class Cursor:
+        def __init__(self):
+            self.rows = []
+
+        def execute(self, query, params=None):
+            executed.append(query)
+            if "FROM information_schema.SCHEMATA" in query:
+                self.rows = [("source",), ("target",)]
+            elif "FROM information_schema.TABLES" in query:
+                self.rows = [("example", "BASE TABLE")] if params[0] == "source" else []
+            elif "FROM information_schema.COLUMNS" in query:
+                raise RuntimeError("column metadata access denied")
+            else:
+                raise AssertionError(f"Unexpected comparison query: {query}")
+
+        def fetchall(self):
+            return list(self.rows)
+
+        def close(self):
+            pass
+
+    class Connection:
+        def cursor(self):
+            return Cursor()
+
+    worker._connection = Connection()
+    result = worker._compare_schemas("source", "target")
+    assert result["ok"] is False
+    assert "columns" in result["error"].lower()
+    assert "access denied" in result["error"].lower()
+    assert not any(query.startswith("SHOW CREATE") for query in executed)
+
+
+def test_unknown_connection_environment_is_rejected_instead_of_bypassing_tls_policy():
+    import pytest
+
+    with pytest.raises(ValueError, match="Unknown MySQL connection environment"):
+        DatabaseWorker._connect_options({
+            "host": "db.example.test",
+            "username": "app",
+            "tls_mode": "Disabled",
+            "environment": "Prodution",
+        })

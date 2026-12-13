@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
     QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFontDialog, QFormLayout,
     QHBoxLayout, QHeaderView, QInputDialog, QLabel, QListWidget, QListWidgetItem,
     QLineEdit, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton, QSpinBox,
-    QSplitter, QTabWidget, QTableView, QToolButton, QTreeWidget, QTreeWidgetItem,
+    QSplitter, QStackedWidget, QTabWidget, QTableView, QToolButton, QTreeWidget, QTreeWidgetItem,
     QVBoxLayout, QWidget,
 )
 
@@ -24,7 +24,10 @@ from mysql_editor.core import (
     redact_sql_secrets, sanitize_error_message, split_sql_statements,
 )
 from mysql_editor.database import DatabaseWorker, RESULT_PAGE_ROWS
-from mysql_editor.storage import ConnectionProfile, CredentialStore, LocalRepository, app_data_dir
+from mysql_editor.storage import (
+    ConnectionProfile, CredentialStore, LocalRepository, app_data_dir,
+    normalize_profile_environment,
+)
 from mysql_editor.ui.animations import fade_in
 from mysql_editor.ui.connection_context import (
     build_connection_context, connection_context_label, connection_context_matches,
@@ -47,11 +50,20 @@ from mysql_editor.ui.preferences import (
 from mysql_editor.ui.query_lifecycle import classify_query_outcome
 from mysql_editor.ui.schema_tools import qualified_identifier, schema_status_message, select_preview_sql
 from mysql_editor.ui.schema_inspector import SchemaObjectInspectorDialog
+from mysql_editor.ui.schema_compare_dialog import (
+    SchemaCompareSelectionDialog,
+    SchemaComparisonResultsDialog,
+)
 from mysql_editor.ui.cell_editor import EditTableCellDialog
+from mysql_editor.ui.audit_log import ExecutionAuditDialog
 from mysql_editor.ui.explain_plan import ExplainPlanDialog, ExplainPlanError, extract_explain_json
 from mysql_editor.update_checker import UpdateCheckResult, UpdateCheckThread, is_safe_release_url
 from mysql_editor.recent_files import (
     MAX_RECENT_SQL_FILES, normalize_recent_sql_paths, record_recent_sql_path,
+)
+from mysql_editor.ui.dashboard import (
+    DEFAULT_DASHBOARD_PREFERENCES, DashboardPreferencesDialog, DashboardWidget,
+    normalize_dashboard_preferences,
 )
 
 
@@ -392,10 +404,16 @@ class MainWindow(QMainWindow):
         self.worker = worker
         self.repository = repository
         self.credentials = credentials
-        self.profile = profile
-        self.config = config
+        self.profile = dict(profile)
+        self.config = dict(config)
+        active_environment = normalize_profile_environment(
+            self.profile.get("environment") or self.config.get("environment")
+        )
+        self.profile["environment"] = active_environment
+        self.config["environment"] = active_environment
         self.connect_result = connect_result
         self._transaction_open = bool(connect_result.get("transaction_open", False))
+        self._transaction_action_pending = False
         self._connection_available = True
         self._disconnect_pending = False
         self._jobs: dict[str, tuple[str, dict]] = {}
@@ -430,7 +448,17 @@ class MainWindow(QMainWindow):
         self._last_duration = 0
         self._last_sql = ""
         self._last_saved_paths: dict[int, str] = {}
+        self._dashboard_metrics_pending = False
+        self._dashboard_metrics: dict[str, int] = {}
+        self._dashboard_history_entries: list[dict] = []
+        self._dashboard_saved_query_entries: list[dict] = []
         self._settings = QSettings()
+        self._dashboard_preferences = normalize_dashboard_preferences(
+            self._settings.value("ui/dashboardOrder", None),
+            self._settings.value("ui/dashboardVisible", None),
+            self._settings.value("ui/dashboardLayout", "two-column"),
+            self._settings.value("ui/dashboardDensity", "comfortable"),
+        )
         self._update_checks_enabled = normalize_boolean_preference(
             self._settings.value("updates/automaticCheck", False), False
         )
@@ -457,6 +485,13 @@ class MainWindow(QMainWindow):
         self._filter_debounce_timer.setSingleShot(True)
         self._filter_debounce_timer.setInterval(300)
         self._filter_debounce_timer.timeout.connect(self._dispatch_spool_filter)
+        self._dashboard_ui_refresh_timer = QTimer(self)
+        self._dashboard_ui_refresh_timer.setSingleShot(True)
+        self._dashboard_ui_refresh_timer.setInterval(80)
+        self._dashboard_ui_refresh_timer.timeout.connect(self._refresh_dashboard)
+        self._dashboard_metrics_timer = QTimer(self)
+        self._dashboard_metrics_timer.setInterval(15_000)
+        self._dashboard_metrics_timer.timeout.connect(self._request_dashboard_metrics)
         try:
             font_size = int(self._settings.value("ui/editorFontSize", 10))
         except (TypeError, ValueError):
@@ -476,6 +511,8 @@ class MainWindow(QMainWindow):
         self._build_menus()
         self.new_query_tab()
         self._update_connection_status()
+        self._dashboard_metrics_timer.start()
+        QTimer.singleShot(600, self._request_dashboard_metrics)
         QTimer.singleShot(150, self.refresh_schema)
         QTimer.singleShot(1400, self._maybe_check_for_updates_on_startup)
 
@@ -561,8 +598,8 @@ class MainWindow(QMainWindow):
         navigation_layout.setSpacing(6)
         self.workspace_nav_buttons: dict[str, QToolButton] = {}
         for label, icon in [
-            ("SQL Editor", "▤"), ("Connections", "◇"), ("Schema explorer", "▦"),
-            ("Query history", "◷"), ("Saved queries", "☆"),
+            ("Dashboard", "⌂"), ("SQL Editor", "▤"), ("Connections", "◇"),
+            ("Schema explorer", "▦"), ("Query history", "◷"), ("Saved queries", "☆"),
         ]:
             button = QToolButton()
             button.setText(f"{icon}  {label}")
@@ -573,6 +610,7 @@ class MainWindow(QMainWindow):
             button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
             button.setAccessibleName(label)
             button.setToolTip({
+                "Dashboard": "View session metrics, quick actions and open SQL tabs",
                 "SQL Editor": "Return to the SQL editor",
                 "Connections": "Manage and switch MySQL connections",
                 "Schema explorer": "Browse databases, tables and views",
@@ -651,6 +689,7 @@ class MainWindow(QMainWindow):
         self.editors.setTabPosition(QTabWidget.TabPosition.North)
         self.editors.tabCloseRequested.connect(self.close_query_tab)
         self.editors.currentChanged.connect(self._update_editor_actions)
+        self.editors.currentChanged.connect(self._queue_dashboard_refresh)
         self.editors.tabBar().setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.editors.tabBar().customContextMenuRequested.connect(self._show_editor_tab_context)
 
@@ -686,6 +725,7 @@ class MainWindow(QMainWindow):
             "smaller results are filtered locally. " + RESULT_EXPORT_SEMANTICS
         )
         self.result_filter.textChanged.connect(self._filter_results)
+        self.result_filter.textChanged.connect(self._queue_dashboard_refresh)
         self.query_meta = QLabel("Ready")
         self.query_meta.setObjectName("mutedText")
         self.query_meta.setAccessibleName("Query execution status and row count")
@@ -800,7 +840,24 @@ class MainWindow(QMainWindow):
         self.editor_results_split.setStretchFactor(1, 3)
         self.editor_results_split.setSizes([470, 300])
         center_layout.addWidget(self.editor_results_split, 1)
-        body.addWidget(self.center)
+
+        self.dashboard = DashboardWidget(self)
+        self.dashboard.apply_preferences(self._dashboard_preferences)
+        self.dashboard.action_requested.connect(self._handle_dashboard_action)
+        self.dashboard.template_requested.connect(self._use_dashboard_template)
+        self.dashboard.tab_requested.connect(self._focus_dashboard_tab)
+        self.dashboard.query_requested.connect(self._use_dashboard_template)
+        self.dashboard.saved_query_requested.connect(self._open_sql_path)
+        self.dashboard.refresh_metrics_requested.connect(self._request_dashboard_metrics)
+        self.dashboard.result_requested.connect(self._focus_dashboard_result)
+        self.dashboard.customize_requested.connect(self.customize_dashboard)
+        self.workspace_stack = QStackedWidget()
+        self.workspace_stack.setObjectName("workspaceStack")
+        self.workspace_stack.setAccessibleName("Dashboard and SQL editor workspace")
+        self.workspace_stack.addWidget(self.dashboard)
+        self.workspace_stack.addWidget(self.center)
+        self.workspace_stack.setCurrentWidget(self.center)
+        body.addWidget(self.workspace_stack)
 
         self.inspector_tabs = QTabWidget()
         self.inspector_tabs.setAccessibleName("Workspace inspector")
@@ -839,6 +896,7 @@ class MainWindow(QMainWindow):
             "Expand a database to load its objects before searching them."
         )
         self.schema_filter.textChanged.connect(self._filter_schema_tree)
+        self.schema_filter.textChanged.connect(self._queue_dashboard_refresh)
         schema_layout.addWidget(self.schema_filter)
         self.schema_filter_status = QLabel(
             "Expand a database to load its tables and views. Filtering stays local."
@@ -958,6 +1016,8 @@ class MainWindow(QMainWindow):
         self._action(query_menu, "Next SQL statement", "F6", lambda: self.navigate_sql_statement(1))
         self._action(query_menu, "Format SQL", "Ctrl+Shift+F", self.format_current_sql)
         self._action(query_menu, "Explain SELECT", "", self.explain_query)
+        query_menu.addSeparator()
+        self._action(query_menu, "Compare schemas…", "", self.compare_schemas)
         self._action(query_menu, "Refresh schema", "F5", self.refresh_schema)
         view_menu = self.menuBar().addMenu("&View")
         self._action(view_menu, "Increase SQL editor font", "Ctrl+Plus", self.increase_editor_font)
@@ -1049,6 +1109,10 @@ class MainWindow(QMainWindow):
             density_group.addAction(action)
             density_menu.addAction(action)
 
+        dashboard_menu = settings_menu.addMenu("Dashboard")
+        self._action(dashboard_menu, "Customize dashboard…", "", self.customize_dashboard)
+        self._action(dashboard_menu, "Restore dashboard defaults", "", self.reset_dashboard_preferences)
+
         updates_menu = settings_menu.addMenu("Updates")
         self.update_checks_action = QAction("Automatically check for updates at startup", self)
         self.update_checks_action.setCheckable(True)
@@ -1067,6 +1131,9 @@ class MainWindow(QMainWindow):
         history_action.toggled.connect(self._set_history_enabled)
         history_menu.addAction(history_action)
         self._action(history_menu, "Clear query history", "", self.clear_history)
+
+        audit_menu = settings_menu.addMenu("Execution Audit")
+        self._action(audit_menu, "View local execution audit…", "", self.show_execution_audit)
         help_menu = self.menuBar().addMenu("&Help")
         self._action(help_menu, "Guided tour", "F1", self._show_product_tour)
         self._action(help_menu, "Check for updates…", "", self.check_for_updates)
@@ -1361,8 +1428,9 @@ class MainWindow(QMainWindow):
     def _mysql_task_pending(self) -> bool:
         """Return whether a connection-bound task is queued or being processed."""
         connection_actions = {
-            "query", "schema", "schema_objects", "table_preview", "inspect_schema_object",
-            "update_table_cell", "use_schema", "commit", "rollback", "disconnect",
+            "query", "schema", "schema_objects", "table_preview", "table_preview_page",
+            "inspect_schema_object", "update_table_cell", "use_schema", "commit", "rollback",
+            "disconnect", "dashboard_metrics", "compare_schemas",
         }
         return any(
             action in connection_actions
@@ -1371,8 +1439,9 @@ class MainWindow(QMainWindow):
 
     def _dispatch(self, action: str, payload: dict, context: dict | None = None):
         database_actions = {
-            "query", "schema", "schema_objects", "table_preview", "inspect_schema_object",
-            "update_table_cell", "use_schema", "commit", "rollback",
+            "query", "schema", "schema_objects", "table_preview", "table_preview_page",
+            "inspect_schema_object", "compare_schemas", "update_table_cell",
+            "use_schema", "commit", "rollback", "dashboard_metrics",
         }
         if action in database_actions and (
             not self._connection_available or self._disconnect_pending
@@ -1387,6 +1456,11 @@ class MainWindow(QMainWindow):
             return None
         if action == "disconnect" and self._query_running:
             self._report_query_busy("connection")
+            return None
+        if action in {"commit", "rollback"} and self._transaction_action_pending:
+            self.status.setText(
+                "Transaction action already queued · wait for MySQL to finish before retrying."
+            )
             return None
         # Keep a single SQL task active even if another entry point bypasses editor buttons.
         if self._cell_edit_pending and action in database_actions:
@@ -1410,6 +1484,10 @@ class MainWindow(QMainWindow):
             self._latest_query_sequence = task_sequence
         self._jobs[job_id] = (action, context or {})
         self.worker.submit(action, payload, job_id)
+        if action in {"commit", "rollback"}:
+            self._transaction_action_pending = True
+            self._sync_connection_controls()
+            self._refresh_dashboard()
         if action == "query":
             self._cancellation_requested = False
             self._query_running = True
@@ -1420,6 +1498,9 @@ class MainWindow(QMainWindow):
             self.rollback_button.setEnabled(False)
             self.query_meta.setText("Queued…")
             self.status.setText("Query queued…")
+            self._queue_dashboard_refresh()
+        elif action == "dashboard_metrics":
+            self._dashboard_metrics_pending = True
         elif action in EXPORT_ACTIONS:
             format_name = EXPORT_FORMAT_LABELS[action.removeprefix("export_")]
             self.status.setText(f"{format_name} export queued…")
@@ -1446,6 +1527,14 @@ class MainWindow(QMainWindow):
                 button.setChecked(label == destination)
 
     def _navigate(self, destination: str):
+        if destination == "Dashboard":
+            self._set_workspace_nav(destination)
+            self.workspace_stack.setCurrentWidget(self.dashboard)
+            self._refresh_dashboard()
+            fade_in(self.dashboard, self._settings)
+            return
+
+        self.workspace_stack.setCurrentWidget(self.center)
         if destination == "SQL Editor":
             self._set_workspace_nav(destination)
             if self._current_editor():
@@ -1468,6 +1557,181 @@ class MainWindow(QMainWindow):
 
         if destination in {"Schema explorer", "Query history", "Saved queries"}:
             fade_in(self.inspector_tabs, self._settings)
+
+    def _queue_dashboard_refresh(self, *_args) -> None:
+        """Coalesce frequent editor/result events into one responsive dashboard update."""
+        timer = getattr(self, "_dashboard_ui_refresh_timer", None)
+        if timer is not None:
+            timer.start()
+
+    def _request_dashboard_metrics(self) -> None:
+        """Queue a low-frequency global-status sample when the MySQL worker is idle."""
+        if (
+            self._dashboard_metrics_pending
+            or not self._connection_available
+            or self._disconnect_pending
+            or self._query_running
+            or self._cell_edit_pending
+            or not self.isVisible()
+            or self._mysql_task_pending()
+        ):
+            return
+        job_id = self._dispatch("dashboard_metrics", {})
+        if not job_id:
+            self._dashboard_metrics_pending = False
+
+    def _refresh_dashboard(self) -> None:
+        """Refresh the dashboard from current local session state without network work."""
+        dashboard = getattr(self, "dashboard", None)
+        if dashboard is None:
+            return
+        host = str(self.config.get("host", "MySQL") or "MySQL")
+        port = self.config.get("port", 3306)
+        profile_name = str(self.profile.get("name", "Connection") or "Connection")
+        environment = normalize_profile_environment(self.profile.get("environment"))
+        schema = (
+            self._active_schema_name
+            or self.connect_result.get("database")
+            or self.config.get("default_schema")
+            or ""
+        )
+        open_tabs = []
+        for index in range(self.editors.count()):
+            editor = self.editors.widget(index)
+            if isinstance(editor, SqlEditor):
+                open_tabs.append({
+                    "label": self.editors.tabText(index),
+                    "modified": editor.document().isModified(),
+                })
+        editor = self._current_editor()
+        active_index = self.editors.currentIndex()
+        active_label = self.editors.tabText(active_index) if active_index >= 0 else "No active SQL tab"
+        editor_state = "No editor"
+        if editor is not None:
+            editor_state = "Modified" if editor.document().isModified() else "Saved"
+        loaded_schema_objects = sum(
+            len(tables) for tables in self._schema_tables_by_schema.values()
+        )
+        history_entries = list(self._dashboard_history_entries)
+        saved_entries = list(self._dashboard_saved_query_entries)
+        dashboard.update_snapshot({
+            "connection_state": "Connected" if self._connection_available else "Disconnected",
+            "connection_target": f"{environment.upper()} · {profile_name} · {host}:{port}",
+            "schema": str(schema),
+            "server_version": str(self.connect_result.get("server_version", "MySQL")),
+            "tls_mode": str(self.config.get("tls_mode", "Automatic TLS")),
+            "open_tabs": open_tabs,
+            "active_tab": active_label,
+            "editor_state": editor_state,
+            "schema_objects": f"{len(self._schema_databases):,} schemas · {loaded_schema_objects:,} tables/views",
+            "result_sets": len(self._query_results),
+            "results": [
+                {
+                    "label": self.result_picker.itemText(index),
+                    "row_count": max(
+                        0,
+                        int(item.get("row_count", len(item.get("rows", []))) or 0),
+                    ),
+                    "kind": str(item.get("kind", "rows")),
+                }
+                for index, item in enumerate(self._query_results)
+            ],
+            "transaction_open": self._transaction_open,
+            "transaction_action_pending": self._transaction_action_pending,
+            "history_enabled": self.repository.history_enabled(),
+            "history_count": len(history_entries),
+            "recent_history": history_entries,
+            "saved_count": len(saved_entries),
+            "saved_queries": saved_entries,
+            "rows_fetched": self._result_fetched_row_count,
+            "last_duration_ms": self._last_duration,
+            "query_running": self._query_running,
+            "cell_edit_pending": self._cell_edit_pending,
+        })
+
+    def _handle_dashboard_action(self, action: str) -> None:
+        """Route dashboard shortcuts through the same guarded workspace actions."""
+        if action == "new_query":
+            self._navigate("SQL Editor")
+            self.new_query_tab()
+        elif action == "connect":
+            self._navigate("Connections")
+        elif action == "schema":
+            self._navigate("Schema explorer")
+        elif action == "saved":
+            self._navigate("Saved queries")
+        elif action == "history":
+            self._navigate("Query history")
+        elif action == "run_current":
+            self._navigate("SQL Editor")
+            self.execute_current()
+        elif action == "format_current":
+            self._navigate("SQL Editor")
+            self.format_current_sql()
+        elif action in {"commit", "rollback"}:
+            if not self._connection_available:
+                self.status.setText("Transaction action unavailable · reconnect to MySQL first.")
+                return
+            if self._query_running or self._cell_edit_pending:
+                self.status.setText(
+                    "Transaction action paused · wait for the active query or cell update to finish."
+                )
+                return
+            if not self._transaction_open:
+                self.status.setText("No open transaction to commit or roll back.")
+                self._refresh_dashboard()
+                return
+            self._dispatch(action, {})
+
+    def _focus_dashboard_result(self, index: int) -> None:
+        """Switch to an existing result set without rerunning its SQL."""
+        if not 0 <= index < len(self._query_results):
+            return
+        self._navigate("SQL Editor")
+        self.result_picker.setCurrentIndex(index)
+        self.result_grid.setFocus()
+
+    def _use_dashboard_template(self, sql: str) -> None:
+        """Open a starter statement in a new tab; dashboard templates never auto-run."""
+        if not isinstance(sql, str) or not sql.strip():
+            return
+        self._navigate("SQL Editor")
+        self.new_query_tab(sql)
+
+    def _focus_dashboard_tab(self, index: int) -> None:
+        """Switch to an existing SQL tab selected from the dashboard."""
+        if not 0 <= index < self.editors.count():
+            return
+        self._navigate("SQL Editor")
+        self.editors.setCurrentIndex(index)
+        editor = self._current_editor()
+        if editor is not None:
+            editor.setFocus()
+
+    def customize_dashboard(self) -> None:
+        """Open the card/layout editor and persist only validated local preferences."""
+        dialog = DashboardPreferencesDialog(self._dashboard_preferences, self)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self._apply_dashboard_preferences(dialog.preferences())
+
+    def _apply_dashboard_preferences(self, preferences: object) -> None:
+        normalized = normalize_dashboard_preferences(
+            preferences.get("order") if isinstance(preferences, dict) else None,
+            preferences.get("visible") if isinstance(preferences, dict) else None,
+            preferences.get("layout") if isinstance(preferences, dict) else None,
+            preferences.get("density") if isinstance(preferences, dict) else None,
+        )
+        self._dashboard_preferences = normalized
+        self._settings.setValue("ui/dashboardOrder", normalized["order"])
+        self._settings.setValue("ui/dashboardVisible", normalized["visible"])
+        self._settings.setValue("ui/dashboardLayout", normalized["layout"])
+        self._settings.setValue("ui/dashboardDensity", normalized["density"])
+        self.dashboard.apply_preferences(normalized)
+        self.status.setText("Dashboard layout and card preferences saved.")
+
+    def reset_dashboard_preferences(self) -> None:
+        """Restore the standard dashboard card order, visibility and spacing."""
+        self._apply_dashboard_preferences(DEFAULT_DASHBOARD_PREFERENCES)
 
     def _insert_tour_example(self):
         editor = self._current_editor()
@@ -1707,10 +1971,12 @@ class MainWindow(QMainWindow):
         editor.document().setModified(False)
         editor.textChanged.connect(lambda ed=editor: self._update_tab_title(ed))
         editor.textChanged.connect(self._queue_find_count_refresh)
+        editor.textChanged.connect(self._queue_dashboard_refresh)
         editor.cursorPositionChanged.connect(lambda ed=editor: self._update_editor_position(ed))
         editor.selectionChanged.connect(lambda ed=editor: self._update_editor_position(ed))
         self._update_editor_position(editor)
         editor.setFocus()
+        self._refresh_dashboard()
 
     def _update_editor_position(self, editor: SqlEditor | None = None):
         """Show the active editor cursor position and selected character count."""
@@ -1736,6 +2002,7 @@ class MainWindow(QMainWindow):
         self.editor_position.setToolTip(
             f"Line {line}, column {column}; {selected_length:,} selected character(s)."
         )
+        self._queue_dashboard_refresh()
 
     def _update_tab_title(self, editor):
         index = self.editors.indexOf(editor)
@@ -1743,6 +2010,7 @@ class MainWindow(QMainWindow):
             return
         label = self.editors.tabText(index).removesuffix(" *")
         self.editors.setTabText(index, label + (" *" if editor.document().isModified() else ""))
+        self._queue_dashboard_refresh()
 
     def close_query_tab(self, index: int):
         editor = self.editors.widget(index)
@@ -1761,6 +2029,7 @@ class MainWindow(QMainWindow):
             editor.deleteLater()
         if self.editors.count() == 0:
             self.new_query_tab()
+        self._queue_dashboard_refresh()
 
     def _show_editor_tab_context(self, point):
         tab_bar = self.editors.tabBar()
@@ -2355,35 +2624,102 @@ class MainWindow(QMainWindow):
         editor = self._current_editor()
         if editor is None or not self._confirm_query_target(editor):
             return
-        if len(statements) == 1:
-            risk, explanation = classify_statement(statements[0])
-            if risk == "high":
+        environment = normalize_profile_environment(
+            self.profile.get("environment") or self.config.get("environment")
+        )
+        risks = [
+            (number, *classify_statement(statement))
+            for number, statement in enumerate(statements, start=1)
+        ]
+        if environment in {"Production", "Unclassified"}:
+            guarded = [
+                (number, risk, explanation)
+                for number, risk, explanation in risks
+                if risk in {"medium", "high"}
+            ]
+            if guarded:
+                reasons = "\n".join(
+                    f"Statement {number} · {risk.upper()}: {explanation}"
+                    for number, risk, explanation in guarded[:8]
+                )
+                if len(guarded) > 8:
+                    reasons += f"\n…and {len(guarded) - 8} additional potentially mutating statement(s)."
+                profile_name = str(self.profile.get("name") or "Connection")
+                host = str(self.config.get("host") or "MySQL")
+                port = self.config.get("port", 3306) or 3306
+                schema = str(
+                    self._active_schema_name or self.config.get("default_schema") or "(no schema)"
+                )
+                if environment == "Production":
+                    title = "Production SQL confirmation"
+                    intro = (
+                        "This connection is labelled PRODUCTION. The local SQL advisory detected "
+                        "potentially mutating statement(s)."
+                    )
+                else:
+                    title = "Unclassified connection confirmation"
+                    intro = (
+                        "This connection is still UNCLASSIFIED. Review the server identity before "
+                        "running potentially mutating SQL."
+                    )
                 answer = QMessageBox.warning(
-                    self, "High-impact SQL",
-                    explanation + "\n\nConfirm you have reviewed this statement and its scope.",
+                    self,
+                    title,
+                    f"{intro}\n\n"
+                    f"Profile: {profile_name} ({environment})\n"
+                    f"Server: {host}:{port}\n"
+                    f"Schema: {schema}\n\n"
+                    f"{reasons}\n\n"
+                    "This is a client-side safeguard, not an authorization boundary. "
+                    "Use least-privilege MySQL accounts and server-side grants.",
                     QMessageBox.StandardButton.Cancel | QMessageBox.StandardButton.Yes,
                     QMessageBox.StandardButton.Cancel,
                 )
                 if answer != QMessageBox.StandardButton.Yes:
+                    self.status.setText(
+                        "SQL not submitted · environment write confirmation was cancelled."
+                    )
                     return
+                if environment == "Production":
+                    confirmation, accepted = QInputDialog.getText(
+                        self,
+                        "Final production confirmation",
+                        f"Type PRODUCTION to submit SQL to {host}:{port}.",
+                    )
+                    if not accepted or confirmation.strip() != "PRODUCTION":
+                        self.status.setText(
+                            "SQL not submitted · the Production confirmation phrase did not match."
+                        )
+                        return
         else:
-            high: list[tuple[int, str]] = []
-            for statement_number, statement in enumerate(statements, start=1):
-                risk, explanation = classify_statement(statement)
-                if risk == "high":
-                    high.append((statement_number, explanation))
+            high = [
+                (number, explanation)
+                for number, risk, explanation in risks
+                if risk == "high"
+            ]
             if high:
                 reasons = "\n".join(
                     f"Statement {number}: {explanation}"
                     for number, explanation in high
                 )
+                if len(statements) == 1:
+                    title = "High-impact SQL"
+                    detail = (
+                        reasons
+                        + "\n\nConfirm you have reviewed this statement and its scope."
+                    )
+                else:
+                    title = "High-impact SQL script"
+                    detail = (
+                        f"The script contains {len(high)} high-impact statement(s).\n\n"
+                        f"{reasons}\n\n"
+                        "Review the full script and its scope before continuing. "
+                        "This advisory is a safeguard, not a substitute for MySQL privileges."
+                    )
                 answer = QMessageBox.warning(
                     self,
-                    "High-impact SQL script",
-                    f"The script contains {len(high)} high-impact statement(s).\n\n"
-                    f"{reasons}\n\n"
-                    "Review the full script and its scope before continuing. "
-                    "This advisory is a safeguard, not a substitute for MySQL privileges.",
+                    title,
+                    detail,
                     QMessageBox.StandardButton.Cancel | QMessageBox.StandardButton.Yes,
                     QMessageBox.StandardButton.Cancel,
                 )
@@ -2403,8 +2739,13 @@ class MainWindow(QMainWindow):
             "profile_name": self.profile.get("name", "Connection"),
         }
         query_context.update(additional_context or {})
-        # The history entry records the exact EXPLAIN request submitted to MySQL.
+        # The execution audit stores only per-statement metadata, never this SQL text.
         query_context["sql"] = sql
+        query_context["environment"] = environment
+        query_context["schema_name"] = str(
+            self._active_schema_name or self.config.get("default_schema") or ""
+        )
+        query_context["risk_levels"] = [risk for _number, risk, _message in risks]
         self._dispatch("query", {"sql": sql}, query_context)
         self._set_result_message(
             "SQL is queued for the database worker. The editor remains responsive."
@@ -2490,6 +2831,7 @@ class MainWindow(QMainWindow):
         self.schema_refresh_button.setEnabled(False)
         self.status.setText("Refreshing schema metadata…")
         self._schema_request_id = self._dispatch("schema", {"schema": schema})
+        self._queue_dashboard_refresh()
 
     def _fill_schema_tree(self, result: dict):
         self.schema_tree.clear()
@@ -2547,6 +2889,7 @@ class MainWindow(QMainWindow):
             )
         self.status.setText(status)
         self._filter_schema_tree()
+        self._queue_dashboard_refresh()
 
     def _filter_schema_tree(self, value: str | None = None) -> None:
         """Filter loaded database/table/view items without issuing metadata queries."""
@@ -2706,6 +3049,7 @@ class MainWindow(QMainWindow):
         table_count = len(result.get("objects", []))
         self.status.setText(f"Loaded {table_count:,} table/view object(s) from schema {schema}.")
         self._filter_schema_tree()
+        self._queue_dashboard_refresh()
 
     def _update_all_editor_completions(self) -> None:
         for index in range(self.editors.count()):
@@ -3442,6 +3786,65 @@ class MainWindow(QMainWindow):
             "Review it before execution."
         )
 
+    def compare_schemas(self) -> None:
+        """Compare two visible schemas on the current connection without writing to MySQL."""
+        if not self._connection_available or self._disconnect_pending:
+            QMessageBox.information(
+                self,
+                "Compare schemas",
+                "Connect to a MySQL server before comparing schemas.",
+            )
+            return
+        schemas = sorted(self._schema_databases, key=str.casefold)
+        if len(schemas) < 2:
+            QMessageBox.information(
+                self,
+                "Compare schemas",
+                "At least two visible schemas are required. Refresh Schema Explorer and check "
+                "that the MySQL account can see both schemas.",
+            )
+            return
+        dialog = SchemaCompareSelectionDialog(
+            schemas,
+            active_schema=self._active_schema_name,
+            parent=self,
+        )
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        source_schema = dialog.source_schema
+        target_schema = dialog.target_schema
+        self.status.setText(
+            f"Comparing {source_schema!r} with {target_schema!r} · reading metadata only…"
+        )
+        self._dispatch(
+            "compare_schemas",
+            {
+                "source_schema": source_schema,
+                "target_schema": target_schema,
+            },
+            {
+                "source_schema": source_schema,
+                "target_schema": target_schema,
+            },
+        )
+
+    def _open_schema_migration_draft(self, migration_sql: str) -> None:
+        """Open generated CREATE statements in a new editor tab; never execute them."""
+        script = str(migration_sql or "").strip()
+        if not script:
+            return
+        self.new_query_tab(script + "\n")
+        self._set_workspace_nav("SQL Editor")
+        editor = self._current_editor()
+        if editor is not None:
+            editor.document().setModified(True)
+            self._update_tab_title(editor)
+            editor.setFocus()
+        self.status.setText(
+            "Schema migration draft opened in a new SQL tab. Review it and object dependencies; "
+            "nothing was sent to MySQL."
+        )
+
     def _inspect_schema_object(self, schema: str, table: str, object_type: str = "") -> None:
         if not schema or not table:
             return
@@ -3617,6 +4020,7 @@ class MainWindow(QMainWindow):
         else:
             self._set_result_message(result_summary_message(item, len(rows), source_total))
         self._set_result_controls()
+        self._refresh_dashboard()
 
     def _on_worker_completed(self, job_id: str, action: str, result: dict):
         # Retain the submission order after the worker finishes. Qt signals can be
@@ -3633,6 +4037,25 @@ class MainWindow(QMainWindow):
             return
         if result.get("connection_lost"):
             self._mark_connection_lost(str(result.get("error", "") or ""))
+        if action == "dashboard_metrics":
+            self._dashboard_metrics_pending = False
+            if result.get("ok"):
+                metrics = result.get("metrics")
+                self._dashboard_metrics = dict(metrics) if isinstance(metrics, dict) else {}
+                self.dashboard.update_server_metrics(
+                    self._dashboard_metrics,
+                    observed_at=str(result.get("observed_at", "") or ""),
+                    connected=self._connection_available,
+                )
+            elif not self._connection_available:
+                self.dashboard.update_server_metrics(connected=False)
+            else:
+                detail = sanitize_error_message(
+                    result.get("error"), fallback="MySQL did not return global status counters."
+                )
+                self.dashboard.update_server_metrics(error=detail)
+            self._refresh_dashboard()
+            return
         preview_rollback_rows = result.get("preview_rollback_rows") or []
         preview_restore_errors = result.get("preview_restore_errors") or []
         preview_invalidated_result_ids = result.get("preview_invalidated_result_ids") or []
@@ -3645,9 +4068,10 @@ class MainWindow(QMainWindow):
             edit_context = cached_preview.get("table_edit")
             if isinstance(edit_context, dict):
                 edit_context["enabled"] = False
-                edit_context["reason"] = (
-                    "This preview may be stale after ROLLBACK TO SAVEPOINT; "
-                    "refresh the table before editing or exporting."
+                edit_context["reason"] = str(
+                    result.get("preview_invalidation_reason")
+                    or "A partial transaction rollback may have changed this preview. "
+                    "Refresh the table before editing or exporting."
                 )
         if preview_rollback_rows:
             self._restore_table_preview_rows(
@@ -3685,7 +4109,9 @@ class MainWindow(QMainWindow):
         if action == "query":
             if "transaction_open" in result:
                 self._transaction_open = bool(result["transaction_open"])
+            self._last_duration = max(0, int(result.get("duration_ms", 0) or 0))
             outcome = classify_query_outcome(result, self._cancellation_requested)
+            self._record_execution_audit(context, result)
             self._query_running = False
             self._cancellation_requested = False
             self._sync_connection_controls()
@@ -3700,6 +4126,8 @@ class MainWindow(QMainWindow):
                 )
                 self.refresh_history()
             self._flush_deferred_export_notifications()
+            self._refresh_dashboard()
+            QTimer.singleShot(350, self._request_dashboard_metrics)
             return
         if action in {"query", "table_preview"}:
             # A fresh result set replaces the previous result list. Release any
@@ -3766,10 +4194,11 @@ class MainWindow(QMainWindow):
                 else:
                     reason = str(edit_context.get("reason") or "this preview is read-only.")
                     self.status.setText(f"Table preview loaded · {reason}")
-            if action == "query" and preview_invalidated_result_ids:
+            if preview_invalidated_result_ids:
                 current_status = self.status.text().strip()
-                notice = (
-                    "ROLLBACK TO SAVEPOINT completed · cached table previews are invalidated. "
+                notice = str(
+                    result.get("preview_invalidation_reason")
+                    or "Cached table previews were invalidated after a partial transaction rollback. "
                     "Re-preview affected tables before editing or exporting."
                 )
                 self.status.setText(f"{current_status} · {notice}" if current_status else notice)
@@ -4034,6 +4463,7 @@ class MainWindow(QMainWindow):
                         f"Loaded {page_count:,} {page_description} row(s) from the local result cache · "
                         f"window rows {start + 1:,}–{end:,} of {total:,}. SQL was not rerun."
                     )
+            self._refresh_dashboard()
             return
         if action == "update_table_cell":
             self._cell_edit_pending = False
@@ -4054,6 +4484,7 @@ class MainWindow(QMainWindow):
                     )
                 else:
                     self.status.setText("Cell update failed · " + detail)
+                self._refresh_dashboard()
                 QMessageBox.warning(self, "Edit table cell", detail)
                 return
 
@@ -4145,6 +4576,39 @@ class MainWindow(QMainWindow):
                     f"Updated {context.get('table', 'table')}.{context.get('column_name', 'column')} according to the MySQL session's transaction policy."
                 )
             self._set_result_controls()
+            self._refresh_dashboard()
+            return
+        if action == "compare_schemas":
+            if not result.get("ok"):
+                detail = sanitize_error_message(
+                    result.get("error"),
+                    fallback="MySQL could not complete the schema comparison.",
+                )
+                self.status.setText(f"Schema comparison failed · {detail}")
+                warning = QMessageBox(self)
+                warning.setIcon(QMessageBox.Icon.Warning)
+                warning.setWindowTitle("Schema comparison")
+                warning.setTextFormat(Qt.TextFormat.PlainText)
+                warning.setText(detail)
+                warning.exec()
+                return
+            dialog = SchemaComparisonResultsDialog(result, self)
+            dialog.open_migration_requested.connect(self._open_schema_migration_draft)
+            dialog_result = dialog.exec()
+            if dialog_result == QDialog.DialogCode.Accepted:
+                self.status.setText(
+                    "Schema migration draft opened in a new SQL tab. "
+                    "Review it before use; nothing was sent to MySQL."
+                )
+            else:
+                counts = result.get("counts") or {}
+                self.status.setText(
+                    "Schema comparison ready · "
+                    f"{int(counts.get('source_only', 0)):,} source-only · "
+                    f"{int(counts.get('changed', 0)):,} changed · "
+                    f"{int(counts.get('target_only', 0)):,} destination-only. "
+                    "No schema objects were changed."
+                )
             return
         if action == "inspect_schema_object":
             schema = str(context.get("schema") or result.get("schema") or "")
@@ -4301,8 +4765,12 @@ class MainWindow(QMainWindow):
                     "Could not disconnect from MySQL. " + (detail or "The session may still be active.")
                 )
             self._sync_connection_controls()
+            self.dashboard.update_server_metrics(connected=False)
+            self._dashboard_metrics.clear()
+            self._refresh_dashboard()
             return
         if action in {"commit", "rollback"}:
+            self._transaction_action_pending = False
             if result.get("ok"):
                 self._transaction_open = bool(result.get("transaction_open", False))
                 if action == "commit":
@@ -4319,6 +4787,7 @@ class MainWindow(QMainWindow):
                 )
                 self.status.setText(detail)
                 QMessageBox.warning(self, action.title(), detail)
+            self._refresh_dashboard()
             return
         if action in EXPORT_ACTIONS:
             export_result = dict(result or {})
@@ -4397,6 +4866,7 @@ class MainWindow(QMainWindow):
         results = list(result.get("results") or [])
         completed_results = sum(item.get("kind") != "error" for item in results)
         duration = int(result.get("duration_ms", 0) or 0)
+        self._last_duration = duration
 
         if outcome == "complete":
             if results:
@@ -4429,6 +4899,8 @@ class MainWindow(QMainWindow):
             self.query_meta.setText("Query failed")
             self._set_result_message(error)
             self.status.setText(error)
+        self._refresh_dashboard()
+        QTimer.singleShot(350, self._request_dashboard_metrics)
 
     def _show_export_notification(self, result: dict, *, update_status: bool = True) -> None:
         """Show persistent, non-modal feedback without interrupting query work."""
@@ -5085,15 +5557,22 @@ class MainWindow(QMainWindow):
     def refresh_history(self):
         self.history_list.clear()
         if not self.repository.history_enabled():
+            self._dashboard_history_entries = []
             self.history_list.addItem("Query history is off. Enable it in Settings to opt in.")
+            self._queue_dashboard_refresh()
             return
-        for entry in self.repository.history():
+        history_entries = self.repository.history()
+        self._dashboard_history_entries = [
+            dict(entry) for entry in history_entries[:8]
+        ]
+        for entry in history_entries:
             item = QListWidgetItem(
                 f"{entry['created_at']} · {entry['status']} · {entry['duration_ms']} ms"
             )
             item.setData(Qt.ItemDataRole.UserRole, entry["sql_text"])
             item.setToolTip(entry["sql_text"])
             self.history_list.addItem(item)
+        self._queue_dashboard_refresh()
 
     def _history_selected(self, item):
         sql = item.data(Qt.ItemDataRole.UserRole)
@@ -5110,15 +5589,21 @@ class MainWindow(QMainWindow):
         try:
             paths = sorted(self._saved_root().glob("*.sql"), key=lambda p: p.name.casefold())
         except OSError as exc:
+            self._dashboard_saved_query_entries = []
             self.saved_list.addItem("Saved queries are unavailable.")
             self.saved_list.setToolTip(sanitize_error_message(exc))
+            self._queue_dashboard_refresh()
             return
+        self._dashboard_saved_query_entries = [
+            {"name": path.name, "path": str(path)} for path in paths
+        ]
         for path in paths:
             item = QListWidgetItem(path.name)
             item.setData(Qt.ItemDataRole.UserRole, str(path))
             self.saved_list.addItem(item)
         if self.saved_list.count() == 0:
             self.saved_list.addItem("Save a query snippet to see it here.")
+        self._queue_dashboard_refresh()
 
     def _open_sql_path(self, path: str | Path) -> bool:
         source_path = Path(path)
@@ -5335,7 +5820,8 @@ class MainWindow(QMainWindow):
             )
             if answer != QMessageBox.StandardButton.Yes:
                 return
-        self._write_current_editor(str(path))
+        if self._write_current_editor(str(path)):
+            self._refresh_saved_queries()
 
     def find_text(self):
         self._show_find_replace(replace=False)
@@ -5469,6 +5955,60 @@ class MainWindow(QMainWindow):
             else f"No matches for {needle!r}."
         )
 
+    def show_execution_audit(self):
+        """Open the local metadata-only SQL execution audit viewer."""
+        dialog = ExecutionAuditDialog(self.repository, self)
+        dialog.exec()
+
+    def _record_execution_audit(self, context: dict, result: dict) -> None:
+        """Persist worker-reported statement metrics without retaining SQL or result data."""
+        events = result.get("statement_audit")
+        if not isinstance(events, list) or not events:
+            return
+        risk_levels = context.get("risk_levels", [])
+        if not isinstance(risk_levels, (list, tuple)):
+            risk_levels = []
+        safe_events = []
+        for event in events:
+            if not isinstance(event, dict):
+                continue
+            item = dict(event)
+            try:
+                statement_index = max(1, int(item.get("statement_index", 1)))
+            except (TypeError, ValueError, OverflowError):
+                statement_index = 1
+            item["risk_level"] = (
+                risk_levels[statement_index - 1]
+                if statement_index <= len(risk_levels)
+                else "unknown"
+            )
+            safe_events.append(item)
+        if not safe_events:
+            return
+        try:
+            self.repository.add_audit_events(
+                profile_name=str(context.get("profile_name") or "Connection"),
+                environment=str(
+                    context.get("environment")
+                    or self.profile.get("environment")
+                    or self.config.get("environment")
+                    or "Unclassified"
+                ),
+                schema_name=str(
+                    context.get("schema_name")
+                    or self._active_schema_name
+                    or self.config.get("default_schema")
+                    or ""
+                ),
+                events=safe_events,
+            )
+        except Exception as exc:
+            # Audit persistence must never interrupt the user's query-result workflow.
+            self.status.setToolTip(
+                "The query completed, but its local execution-audit metadata could not be saved: "
+                + sanitize_error_message(exc, fallback="local storage error")
+            )
+
     def clear_history(self):
         self.repository.set_history_enabled(False)
         self.refresh_history()
@@ -5540,9 +6080,16 @@ class MainWindow(QMainWindow):
             return
         self._disconnect_pending = False
         self._connection_available = True
-        self._persist_profile(profile, config)
-        self.profile = profile
-        self.config = config
+        next_profile = dict(profile)
+        next_config = dict(config)
+        environment = normalize_profile_environment(
+            next_profile.get("environment") or next_config.get("environment")
+        )
+        next_profile["environment"] = environment
+        next_config["environment"] = environment
+        self._persist_profile(next_profile, next_config)
+        self.profile = next_profile
+        self.config = next_config
         self.connect_result = connect_result
         self._transaction_open = bool(connect_result.get("transaction_open", False))
         self._update_connection_status()
@@ -5576,6 +6123,10 @@ class MainWindow(QMainWindow):
 
     def _set_connection_badge_state(self, state: str) -> None:
         self.connection_badge.setProperty("connectionState", state)
+        self.connection_badge.setProperty(
+            "connectionEnvironment",
+            normalize_profile_environment(self.profile.get("environment")),
+        )
         style = self.connection_badge.style()
         style.unpolish(self.connection_badge)
         style.polish(self.connection_badge)
@@ -5590,8 +6141,8 @@ class MainWindow(QMainWindow):
         self.run_button.setEnabled(idle)
         self.run_selection_button.setEnabled(idle)
         self.explain_button.setEnabled(idle)
-        self.commit_button.setEnabled(idle)
-        self.rollback_button.setEnabled(idle)
+        self.commit_button.setEnabled(idle and not self._transaction_action_pending)
+        self.rollback_button.setEnabled(idle and not self._transaction_action_pending)
         self.stop_button.setEnabled(self._query_running)
         self.schema_refresh_button.setEnabled(
             available and self._schema_request_id is None and not self._cell_edit_pending
@@ -5642,7 +6193,10 @@ class MainWindow(QMainWindow):
         hint = "MySQL session lost. Reconnect before running more SQL."
         detail = sanitize_error_message(error_message, fallback="")
         details = f"{hint}" + (f" Details: {detail}" if detail else "")
-        self.connection_badge.setText(f"●  {profile_name} · {host} · Connection lost")
+        environment = normalize_profile_environment(self.profile.get("environment"))
+        self.connection_badge.setText(
+            f"●  {profile_name} · {environment.upper()} · {host} · Connection lost"
+        )
         self.connection_badge.setToolTip(details)
         self.connection_badge.setAccessibleName("MySQL connection lost")
         self.connection_badge.setAccessibleDescription(details)
@@ -5654,21 +6208,29 @@ class MainWindow(QMainWindow):
         self.connection_details.setAccessibleName("Lost MySQL connection details")
         self.connection_details.setAccessibleDescription(details)
         self._transaction_open = False
+        self._transaction_action_pending = False
         self._connection_available = False
+        self._dashboard_metrics.clear()
+        self.dashboard.update_server_metrics(connected=False)
         self.status.setText(hint)
         self._sync_connection_controls()
+        self._refresh_dashboard()
 
     def _update_connection_status(self):
         self._connection_available = True
         host = self.config.get("host", "MySQL")
         schema = self.connect_result.get("database") or self.config.get("default_schema") or "(no default schema)"
         profile_name = str(self.profile.get("name", "Connection") or "Connection")
-        self.connection_badge.setText(f"●  {profile_name} · {host} · Connected")
+        environment = normalize_profile_environment(self.profile.get("environment"))
+        self.connection_badge.setText(
+            f"●  {profile_name} · {environment.upper()} · {host} · Connected"
+        )
         self.connection_badge.setAccessibleName("Active MySQL connection status")
         self._set_connection_badge_state("connected")
         details = (
-            f"{host}:{self.config.get('port', 3306)} · {self.config.get('username', '')} · "
-            f"Database: {schema} · Server: {self.connect_result.get('server_version', 'MySQL')} · "
+            f"Environment: {environment} · {host}:{self.config.get('port', 3306)} · "
+            f"{self.config.get('username', '')} · Database: {schema} · "
+            f"Server: {self.connect_result.get('server_version', 'MySQL')} · "
             f"TLS: {self.config.get('tls_mode', 'Automatic TLS')}"
         )
         self.connection_details.setText(
@@ -5678,13 +6240,18 @@ class MainWindow(QMainWindow):
         self.connection_details.setAccessibleName("Active MySQL connection details")
         self.connection_details.setAccessibleDescription(details)
         self._sync_connection_controls()
+        self.dashboard.set_metrics_pending()
+        self._refresh_dashboard()
+        QTimer.singleShot(500, self._request_dashboard_metrics)
 
     def show_safety_info(self):
         QMessageBox.information(
             self, "SQL execution and safety",
-            "High-impact SQL receives a confirmation prompt, but the prompt is advisory only. "
-            "Use least-privilege MySQL accounts and server-side grants for access control. "
-            "Transactions are manual: use Commit or Rollback. Some MySQL DDL statements commit implicitly.",
+            "High-impact SQL receives a confirmation prompt. Production and Unclassified profiles "
+            "also require confirmation for statements the local advisory identifies as potentially "
+            "mutating. Environment labels and SQL classification are local safeguards, not access "
+            "controls; use least-privilege MySQL accounts and server-side grants. Transactions are "
+            "manual: use Commit or Rollback. Some MySQL DDL statements commit implicitly.",
         )
 
     def show_about(self):
@@ -5738,6 +6305,8 @@ class MainWindow(QMainWindow):
         self._settings.setValue("ui/windowGeometry", self.saveGeometry())
         self._settings.setValue("ui/mainSplitterSizes", self.main_split.sizes())
         self._settings.setValue("ui/editorResultsSplitterSizes", self.editor_results_split.sizes())
+        self._dashboard_metrics_timer.stop()
+        self._dashboard_ui_refresh_timer.stop()
         self._settings.setValue("ui/inspectorTab", self.inspector_tabs.currentIndex())
         self._settings.sync()
         self.worker.submit("disconnect", {})

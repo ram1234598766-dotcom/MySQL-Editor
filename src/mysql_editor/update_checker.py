@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from PySide6.QtCore import QThread, Signal
 
@@ -18,6 +18,19 @@ LATEST_RELEASE_API_URL = f"https://api.github.com/repos/{REPOSITORY}/releases/la
 RELEASE_PAGE_PREFIX = f"https://github.com/{REPOSITORY}/releases/tag/"
 NETWORK_TIMEOUT_SECONDS = 4.5
 MAX_RESPONSE_BYTES = 512 * 1024
+
+
+class _RejectRedirectHandler(HTTPRedirectHandler):
+    """Keep the update check pinned to the one documented HTTPS API endpoint."""
+
+    def redirect_request(self, request, file_pointer, code, message, headers, new_url):
+        return None
+
+
+def _open_release_request(request: Request, *, timeout: float):
+    """Open the fixed GitHub API endpoint without following redirects."""
+    opener = build_opener(_RejectRedirectHandler())
+    return opener.open(request, timeout=timeout)
 
 _VERSION_RE = re.compile(r"^[vV]?(\d+)\.(\d+)\.(\d+)(?:\+[0-9A-Za-z.-]+)?$")
 
@@ -95,7 +108,10 @@ def check_latest_stable_release(
         },
         method="GET",
     )
-    open_request = opener or urlopen
+    # Do not follow HTTP redirects: the update checker is intentionally pinned to
+    # api.github.com and must not send even its non-sensitive request headers to a
+    # different host or accept release metadata from a redirected origin.
+    open_request = opener or _open_release_request
     try:
         with open_request(request, timeout=NETWORK_TIMEOUT_SECONDS) as response:
             raw = response.read(MAX_RESPONSE_BYTES + 1)

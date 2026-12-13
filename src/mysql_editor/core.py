@@ -314,7 +314,18 @@ def _mask_sql_literals_and_comments(source: str) -> str:
 
 _TOP_LEVEL_COMMANDS = frozenset({
     "SELECT", "INSERT", "UPDATE", "DELETE", "REPLACE", "CREATE", "ALTER", "DROP",
-    "TRUNCATE", "GRANT", "REVOKE", "SET", "CALL", "LOAD", "RENAME",
+    "TRUNCATE", "GRANT", "REVOKE", "SET", "CALL", "LOAD", "RENAME", "ANALYZE",
+    "OPTIMIZE", "REPAIR", "FLUSH", "RESET", "SHUTDOWN", "INSTALL", "UNINSTALL",
+    "PURGE", "KILL", "LOCK", "UNLOCK", "CHANGE", "START", "STOP", "CLONE",
+    "PREPARE", "EXECUTE", "RESTART",
+})
+
+# Commands that are known to be read-only or limited to the current client/session.
+# Everything else falls back to a high-impact advisory instead of being silently treated
+# as harmless when the parser does not understand a MySQL extension or future syntax.
+_LOW_RISK_COMMANDS = frozenset({
+    "SELECT", "SHOW", "DESCRIBE", "DESC", "EXPLAIN", "USE", "VALUES", "TABLE",
+    "BEGIN", "START", "COMMIT", "ROLLBACK", "SAVEPOINT", "RELEASE", "SET", "HELP",
 })
 
 
@@ -414,23 +425,73 @@ def _classify_statement_core_heuristic(sql: str) -> tuple[str, str]:
     masked = _mask_sql_literals_and_comments(sql)
     command, command_start = _main_statement_command(masked)
     body = masked[command_start:].lstrip().upper()
-    if command in {"DROP", "TRUNCATE", "ALTER", "GRANT", "REVOKE"}:
-        return "high", f"{command} can change schema, permissions, or server-wide settings."
-    if command == "CREATE" and re.match(
-        r"CREATE\s+(?:OR\s+REPLACE\s+)?(?:USER|ROLE)\b", body
+    if command in {
+        "DROP", "TRUNCATE", "ALTER", "GRANT", "REVOKE", "RENAME", "FLUSH",
+        "RESET", "SHUTDOWN", "INSTALL", "UNINSTALL", "PURGE", "KILL", "LOCK",
+        "UNLOCK", "CHANGE", "CLONE", "RESTART",
+    }:
+        return "high", f"{command} can change database, security, session, or server state."
+    if command in {"PREPARE", "EXECUTE"}:
+        return "high", (
+            f"{command} can introduce or run dynamically prepared SQL whose effects "
+            "are not visible to this local statement check."
+        )
+    if command in {"ANALYZE", "OPTIMIZE", "REPAIR"} and re.match(
+        rf"{command}\s+TABLE\b", body
     ):
-        return "high", "CREATE USER or CREATE ROLE changes database access."
-    if command == "SET" and re.match(r"SET\s+GLOBAL\b", body):
-        return "high", "SET GLOBAL changes server-wide settings."
+        return "high", (
+            f"{command} TABLE can perform disruptive maintenance, update metadata, "
+            "or hold significant table locks."
+        )
+    if command in {"START", "STOP"} and re.match(
+        rf"{command}\s+(?:REPLICA|SLAVE|GROUP_REPLICATION)\b", body
+    ):
+        return "high", f"{command} REPLICA/SLAVE changes replication state."
+    if command in {"CREATE", "ALTER", "DROP"} and re.match(
+        rf"{command}\s+(?:OR\s+REPLACE\s+)?(?:USER|ROLE)\b", body
+    ):
+        return "high", f"{command} USER or ROLE changes database access."
+    if command == "SET" and re.match(
+        r"SET\s+(?:GLOBAL\b|PERSIST(?:_ONLY)?\b|@@(?:GLOBAL|PERSIST(?:_ONLY)?)\b)", body
+    ):
+        return "high", "SET GLOBAL/PERSIST changes server-wide configuration."
+    if command == "SET" and re.match(
+        r"SET\s+(?:(?:SESSION|LOCAL)\s+)?(?:ROLE\b|PASSWORD\b|SQL_LOG_BIN\b)|"
+        r"SET\s+@@(?:(?:SESSION|LOCAL|GLOBAL)\.)?(?:ROLE|SQL_LOG_BIN)\b",
+        body,
+    ):
+        return "high", (
+            "SET ROLE, PASSWORD, or SQL_LOG_BIN changes session authorization, "
+            "account credentials, or binary logging."
+        )
+    if command == "SELECT" and re.search(r"\bINTO\s+(?:OUTFILE|DUMPFILE)\b", body):
+        return "high", (
+            "SELECT INTO OUTFILE/DUMPFILE writes query results to the MySQL server filesystem "
+            "and requires explicit security review."
+        )
+    if command == "SELECT" and (
+        re.search(r"\bFOR\s+(?:UPDATE|SHARE)\b", body)
+        or re.search(r"\bLOCK\s+IN\s+SHARE\s+MODE\b", body)
+    ):
+        return "medium", (
+            "This SELECT acquires row or table locks and may block concurrent transactions."
+        )
+
     if command in {"UPDATE", "DELETE"} and not _has_top_level_keyword(
         masked, "WHERE", command_start
     ):
         return "high", f"{command} has no top-level WHERE clause and may affect every row."
     if command in {
-        "INSERT", "UPDATE", "DELETE", "REPLACE", "LOAD", "CALL", "CREATE", "RENAME",
+        "INSERT", "UPDATE", "DELETE", "REPLACE", "LOAD", "CALL", "CREATE",
     }:
         return "medium", f"{command} may change data or database objects."
-    return "low", "No high-impact pattern was detected by the local advisory check."
+    if command in _LOW_RISK_COMMANDS:
+        return "low", "Recognized read-only or session-scoped SQL command."
+
+    return "high", (
+        f"Unrecognized or unsupported SQL command '{command}' requires explicit review. "
+        "The local advisory cannot safely determine its effects."
+    )
 
 
 def _classify_parsed_mutation(sql: str) -> tuple[str, str] | None:

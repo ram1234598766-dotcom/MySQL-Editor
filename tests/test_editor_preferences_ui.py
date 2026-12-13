@@ -7,7 +7,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QMessageBox
 
 from mysql_editor.storage import LocalRepository
 from mysql_editor.ui.main_window import MainWindow
@@ -895,3 +895,492 @@ def test_table_preview_page_error_stops_source_requests_but_reports_cached_rows(
         repository.close()
         _APP.processEvents()
 
+
+
+
+def test_dashboard_navigation_metrics_templates_and_local_customization(tmp_path, monkeypatch):
+    settings = SettingsStub()
+    monkeypatch.setattr("mysql_editor.ui.main_window.QSettings", lambda: settings)
+    repository = LocalRepository(tmp_path / "dashboard-integration.sqlite3")
+    worker = StubWorker()
+    profile = {
+        "id": "profile-dashboard", "name": "Development", "host": "localhost",
+        "port": 3306, "username": "reader",
+    }
+    config = {
+        "host": "localhost", "port": 3306, "username": "reader",
+        "default_schema": "app_db", "tls_mode": "Verify identity",
+    }
+    window = MainWindow(
+        worker, repository, object(), profile, config,
+        {"database": "app_db", "server_version": "8.4.3"},
+    )
+    try:
+        original_editor = window._current_editor()
+        assert isinstance(original_editor, SqlEditor)
+        original_editor.setPlainText("SELECT 1;")
+
+        window._navigate("Dashboard")
+        _APP.processEvents()
+
+        assert window.workspace_stack.currentWidget() is window.dashboard
+        assert window.workspace_nav_buttons["Dashboard"].isChecked()
+        assert window.dashboard.metric_values["connection"].text() == "Connected"
+        assert window.dashboard.metric_values["schema"].text() == "app_db"
+        assert window.dashboard.metric_values["tabs"].text() == "1"
+        assert window.dashboard.connection_values["server"].text() == "8.4.3"
+        assert window.dashboard.connection_values["tls"].text() == "Verify identity"
+        assert window.dashboard.open_tabs_list.count() == 1
+
+        # Starter templates open a new document; they never call the database worker.
+        before_submissions = len(worker.submissions)
+        window.dashboard.template_buttons["tables"].click()
+        _APP.processEvents()
+        assert window.workspace_stack.currentWidget() is window.center
+        assert window.editors.count() == 2
+        assert "information_schema.TABLES" in window._current_editor().toPlainText()
+        assert len(worker.submissions) == before_submissions
+
+        preferences = {
+            "order": ["quick_actions", "overview", "connection", "open_tabs", "starter_queries"],
+            "visible": ["quick_actions", "overview", "open_tabs"],
+            "layout": "single-column",
+            "density": "compact",
+        }
+        window._apply_dashboard_preferences(preferences)
+        window._apply_query_outcome("complete", {"duration_ms": 84, "results": []})
+        assert settings.values["ui/dashboardLayout"] == "single-column"
+        assert settings.values["ui/dashboardDensity"] == "compact"
+        assert settings.values["ui/dashboardVisible"] == ["quick_actions", "overview", "open_tabs"]
+
+        window._navigate("Dashboard")
+        _APP.processEvents()
+        assert window.dashboard._card_widgets["connection"].isHidden()
+        assert not window.dashboard._card_widgets["quick_actions"].isHidden()
+        assert window.dashboard.current_preferences()["order"][0] == "quick_actions"
+        assert window.dashboard.connection_values["last_query"].text() == "84 ms"
+        assert window.editors.widget(0).toPlainText() == "SELECT 1;"
+    finally:
+        window.close()
+        repository.close()
+        _APP.processEvents()
+
+
+
+def test_dashboard_customization_is_restored_from_local_settings(tmp_path, monkeypatch):
+    settings = SettingsStub()
+    saved_order = [
+        "connection", "quick_actions", "overview", "server_metrics", "workspace_context",
+        "results", "open_tabs", "recent_history", "saved_queries", "starter_queries",
+    ]
+    saved_visible = ["overview", "open_tabs", "quick_actions"]
+    settings.values.update({
+        "ui/dashboardOrder": saved_order,
+        "ui/dashboardVisible": saved_visible,
+        "ui/dashboardLayout": "single-column",
+        "ui/dashboardDensity": "compact",
+    })
+    monkeypatch.setattr("mysql_editor.ui.main_window.QSettings", lambda: settings)
+    repository = LocalRepository(tmp_path / "dashboard-restore.sqlite3")
+    worker = StubWorker()
+    profile = {
+        "id": "profile-dashboard-restore", "name": "Development", "host": "localhost",
+        "port": 3306, "username": "reader",
+    }
+    config = {
+        "host": "localhost", "port": 3306, "username": "reader",
+        "default_schema": "app_db", "tls_mode": "Verify identity",
+    }
+    window = MainWindow(
+        worker, repository, object(), profile, config,
+        {"database": "app_db", "server_version": "8.4.3"},
+    )
+    try:
+        preferences = window.dashboard.current_preferences()
+        assert preferences["order"] == saved_order
+        assert preferences["visible"] == saved_visible
+        assert preferences["layout"] == "single-column"
+        assert preferences["density"] == "compact"
+        assert window.dashboard._card_widgets["connection"].isHidden()
+        assert not window.dashboard._card_widgets["overview"].isHidden()
+    finally:
+        window.close()
+        repository.close()
+        _APP.processEvents()
+
+
+
+def test_dashboard_actions_reuse_editor_and_history_workflows(tmp_path, monkeypatch):
+    settings = SettingsStub()
+    monkeypatch.setattr("mysql_editor.ui.main_window.QSettings", lambda: settings)
+    repository = LocalRepository(tmp_path / "dashboard-actions.sqlite3")
+    worker = StubWorker()
+    window = MainWindow(
+        worker,
+        repository,
+        object(),
+        {"id": "profile-actions", "name": "Development", "host": "localhost", "port": 3306, "username": "reader"},
+        {"host": "localhost", "port": 3306, "username": "reader", "default_schema": "app_db", "tls_mode": "Automatic TLS"},
+        {"database": "app_db", "server_version": "8.4.3"},
+    )
+    try:
+        window._navigate("Dashboard")
+        window.dashboard.action_buttons["new_query"].click()
+        assert window.workspace_stack.currentWidget() is window.center
+        assert window.editors.count() == 2
+
+        window._navigate("Dashboard")
+        window.dashboard.action_buttons["format_current"].click()
+        assert window.workspace_stack.currentWidget() is window.center
+        assert window.workspace_nav_buttons["SQL Editor"].isChecked()
+
+        window._navigate("Dashboard")
+        window.dashboard.action_buttons["history"].click()
+        assert window.inspector_tabs.currentIndex() == 1
+        assert window.history_list.accessibleName() == "Local query history"
+    finally:
+        window.close()
+        repository.close()
+        _APP.processEvents()
+
+
+
+def test_dashboard_switches_result_sets_without_submitting_sql(tmp_path, monkeypatch):
+    settings = SettingsStub()
+    monkeypatch.setattr("mysql_editor.ui.main_window.QSettings", lambda: settings)
+    repository = LocalRepository(tmp_path / "dashboard-results.sqlite3")
+    worker = StubWorker()
+    window = MainWindow(
+        worker,
+        repository,
+        object(),
+        {"id": "profile-results", "name": "Development", "host": "localhost", "port": 3306, "username": "reader"},
+        {"host": "localhost", "port": 3306, "username": "reader", "default_schema": "app_db", "tls_mode": "Automatic TLS"},
+        {"database": "app_db", "server_version": "8.4.3"},
+    )
+    try:
+        window._query_results = [
+            {"result_id": "result-a", "kind": "rows", "headers": ["id"], "rows": [[1]], "row_count": 1},
+            {"result_id": "result-b", "kind": "rows", "headers": ["name"], "rows": [["two"]], "row_count": 1},
+        ]
+        window.result_picker.addItems(["Result 1 · SELECT id", "Result 2 · SELECT name"])
+        window._current_result_id = "result-a"
+        window._select_result(0)
+        before = list(worker.submissions)
+
+        window._navigate("Dashboard")
+        _APP.processEvents()
+        assert window.dashboard.results_list.count() == 2
+        window.dashboard.results_list.itemActivated.emit(window.dashboard.results_list.item(1))
+
+        assert window.workspace_stack.currentWidget() is window.center
+        assert window.result_picker.currentIndex() == 1
+        assert window.result_model.headers == ["name"]
+        assert window.result_model.rows == [["two"]]
+        assert worker.submissions == before
+    finally:
+        window.close()
+        repository.close()
+        _APP.processEvents()
+
+
+def test_dashboard_transaction_actions_use_existing_worker_guard(tmp_path, monkeypatch):
+    settings = SettingsStub()
+    monkeypatch.setattr("mysql_editor.ui.main_window.QSettings", lambda: settings)
+    repository = LocalRepository(tmp_path / "dashboard-transaction-actions.sqlite3")
+    worker = StubWorker()
+    window = MainWindow(
+        worker,
+        repository,
+        object(),
+        {"id": "profile-transactions", "name": "Development", "host": "localhost", "port": 3306, "username": "reader"},
+        {"host": "localhost", "port": 3306, "username": "reader", "default_schema": "app_db", "tls_mode": "Automatic TLS"},
+        {"database": "app_db", "server_version": "8.4.3"},
+    )
+    try:
+        window._transaction_open = True
+        window._navigate("Dashboard")
+        window.dashboard.action_buttons["commit"].click()
+
+        assert worker.submissions[-1][0] == "commit"
+        assert window.dashboard.workspace_values["transaction"].text().startswith("Open")
+    finally:
+        window.close()
+        repository.close()
+        _APP.processEvents()
+
+
+
+def test_dashboard_commit_is_not_queued_twice_while_first_action_is_pending(tmp_path, monkeypatch):
+    settings = SettingsStub()
+    monkeypatch.setattr("mysql_editor.ui.main_window.QSettings", lambda: settings)
+    repository = LocalRepository(tmp_path / "dashboard-duplicate-commit.sqlite3")
+    worker = StubWorker()
+    window = MainWindow(
+        worker,
+        repository,
+        object(),
+        {"id": "profile-duplicate-commit", "name": "Development", "host": "localhost", "port": 3306, "username": "reader"},
+        {"host": "localhost", "port": 3306, "username": "reader", "default_schema": "app_db", "tls_mode": "Automatic TLS"},
+        {"database": "app_db", "server_version": "8.4.3"},
+    )
+    try:
+        window._transaction_open = True
+        window._navigate("Dashboard")
+        button = window.dashboard.action_buttons["commit"]
+        assert button.isEnabled()
+        button.click()
+        assert window._transaction_action_pending
+        assert not button.isEnabled()
+        submission_count = len(worker.submissions)
+
+        window._handle_dashboard_action("commit")
+
+        assert len(worker.submissions) == submission_count
+        assert worker.submissions[-1][0] == "commit"
+    finally:
+        window.close()
+        repository.close()
+        _APP.processEvents()
+
+
+
+def test_dashboard_explain_query_updates_live_query_duration(tmp_path, monkeypatch):
+    settings = SettingsStub()
+    monkeypatch.setattr("mysql_editor.ui.main_window.QSettings", lambda: settings)
+    repository = LocalRepository(tmp_path / "dashboard-explain-duration.sqlite3")
+    worker = StubWorker()
+    window = MainWindow(
+        worker,
+        repository,
+        object(),
+        {"id": "profile-explain", "name": "Development", "host": "localhost", "port": 3306, "username": "reader"},
+        {"host": "localhost", "port": 3306, "username": "reader", "default_schema": "app_db", "tls_mode": "Automatic TLS"},
+        {"database": "app_db", "server_version": "8.4.3"},
+    )
+    try:
+        monkeypatch.setattr(window, "_handle_explain_plan_completed", lambda *_args: None)
+        window._query_running = True
+        window._jobs["explain-job"] = (
+            "query",
+            {
+                "explain_plan": True,
+                "explained_sql": "SELECT 1;",
+                "sql": "SELECT 1;",
+                "profile_name": "Development",
+            },
+        )
+        window._task_sequences["explain-job"] = 99
+        window._on_worker_completed(
+            "explain-job",
+            "query",
+            {"ok": True, "duration_ms": 57, "transaction_open": False},
+        )
+
+        assert window._last_duration == 57
+        assert window.dashboard.connection_values["last_query"].text() == "57 ms"
+        assert not window._query_running
+    finally:
+        window.close()
+        repository.close()
+        _APP.processEvents()
+
+
+
+def _environment_window(tmp_path, monkeypatch, environment="Production"):
+    settings = SettingsStub()
+    monkeypatch.setattr("mysql_editor.ui.main_window.QSettings", lambda: settings)
+    repository = LocalRepository(tmp_path / "production-guard.sqlite3")
+    worker = StubWorker()
+    profile = {
+        "id": "profile-production",
+        "name": "Primary production",
+        "environment": environment,
+        "host": "mysql.prod.example",
+        "port": 3307,
+        "username": "operator",
+    }
+    config = {
+        "host": "mysql.prod.example",
+        "port": 3307,
+        "username": "operator",
+        "default_schema": "billing",
+        "tls_mode": "Verify server identity",
+        "environment": environment,
+    }
+    window = MainWindow(
+        worker, repository, object(), profile, config,
+        {"database": "billing", "server_version": "8.4.3"},
+    )
+    return window, worker, repository
+
+
+def test_production_profile_requires_confirmation_for_bounded_writes(tmp_path, monkeypatch):
+    window, worker, repository = _environment_window(tmp_path, monkeypatch)
+    warnings = []
+
+    def confirm(_parent, title, message, *_args, **_kwargs):
+        warnings.append((title, message))
+        return QMessageBox.StandardButton.Yes
+
+    monkeypatch.setattr("mysql_editor.ui.main_window.QMessageBox.warning", confirm)
+    typed_prompts = []
+    monkeypatch.setattr(
+        "mysql_editor.ui.main_window.QInputDialog.getText",
+        lambda *args, **kwargs: (typed_prompts.append(args[2]) or "PRODUCTION", True),
+    )
+    assert window.connection_badge.property("connectionEnvironment") == "Production"
+    try:
+        sql = "SELECT 1;" + chr(10) + "UPDATE invoices SET status = 'reviewed' WHERE id = 42;"
+        window._current_editor().setPlainText(sql)
+
+        window._execute_sql(sql)
+
+        assert len(warnings) == 1
+        title, message = warnings[0]
+        assert "Production" in title
+        assert "Primary production" in message
+        assert "PRODUCTION" in message
+        assert "mysql.prod.example:3307" in message
+        assert "billing" in message
+        assert "Statement 2 · MEDIUM" in message
+        assert len(typed_prompts) == 1
+        assert "PRODUCTION" in typed_prompts[0]
+        assert len(worker.submissions) == 1
+        assert worker.submissions[0][0] == "query"
+        assert worker.submissions[0][1]["sql"] == sql
+    finally:
+        window._query_running = False
+        window._jobs.clear()
+        for index in range(window.editors.count()):
+            editor = window.editors.widget(index)
+            if editor is not None:
+                editor.document().setModified(False)
+        window.close()
+        repository.close()
+        _APP.processEvents()
+
+
+def test_production_profile_cancellation_prevents_mutating_sql_submission(tmp_path, monkeypatch):
+    window, worker, repository = _environment_window(tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        "mysql_editor.ui.main_window.QMessageBox.warning",
+        lambda *_args, **_kwargs: QMessageBox.StandardButton.Cancel,
+    )
+    try:
+        sql = "DELETE FROM sessions WHERE expires_at < NOW();"
+        window._current_editor().setPlainText(sql)
+
+        window._execute_sql(sql)
+
+        assert worker.submissions == []
+        assert "not submitted" in window.status.text().casefold()
+    finally:
+        window._query_running = False
+        window._jobs.clear()
+        for index in range(window.editors.count()):
+            editor = window.editors.widget(index)
+            if editor is not None:
+                editor.document().setModified(False)
+        window.close()
+        repository.close()
+        _APP.processEvents()
+
+
+def test_production_profile_read_only_sql_does_not_trigger_write_confirmation(tmp_path, monkeypatch):
+    window, worker, repository = _environment_window(tmp_path, monkeypatch)
+    warnings = []
+    monkeypatch.setattr(
+        "mysql_editor.ui.main_window.QMessageBox.warning",
+        lambda *args, **kwargs: warnings.append(args) or QMessageBox.StandardButton.Yes,
+    )
+    try:
+        sql = "SELECT invoice_id, total FROM invoices ORDER BY invoice_id DESC;"
+        window._current_editor().setPlainText(sql)
+
+        window._execute_sql(sql)
+
+        assert warnings == []
+        assert len(worker.submissions) == 1
+        assert worker.submissions[0][0] == "query"
+        assert worker.submissions[0][1]["sql"] == sql
+    finally:
+        window._query_running = False
+        window._jobs.clear()
+        for index in range(window.editors.count()):
+            editor = window.editors.widget(index)
+            if editor is not None:
+                editor.document().setModified(False)
+        window.close()
+        repository.close()
+        _APP.processEvents()
+
+
+
+def test_unclassified_profile_also_requires_mutation_confirmation(tmp_path, monkeypatch):
+    window, worker, repository = _environment_window(
+        tmp_path, monkeypatch, environment="Unclassified"
+    )
+    warnings = []
+
+    def confirm(_parent, title, message, *_args, **_kwargs):
+        warnings.append((title, message))
+        return QMessageBox.StandardButton.Yes
+
+    monkeypatch.setattr("mysql_editor.ui.main_window.QMessageBox.warning", confirm)
+    try:
+        sql = "INSERT INTO audit_events (event_type) VALUES ('manual');"
+        window._current_editor().setPlainText(sql)
+
+        window._execute_sql(sql)
+
+        assert len(warnings) == 1
+        assert "Unclassified" in warnings[0][0]
+        assert "UNCLASSIFIED" in warnings[0][1]
+        assert "Statement 1 · MEDIUM" in warnings[0][1]
+        assert len(worker.submissions) == 1
+        assert worker.submissions[0][1]["sql"] == sql
+    finally:
+        window._query_running = False
+        window._jobs.clear()
+        for index in range(window.editors.count()):
+            editor = window.editors.widget(index)
+            if editor is not None:
+                editor.document().setModified(False)
+        window.close()
+        repository.close()
+        _APP.processEvents()
+
+
+
+def test_production_mutation_requires_exact_typed_confirmation_phrase(tmp_path, monkeypatch):
+    window, worker, repository = _environment_window(tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        "mysql_editor.ui.main_window.QMessageBox.warning",
+        lambda *_args, **_kwargs: QMessageBox.StandardButton.Yes,
+    )
+    typed_prompts = []
+    monkeypatch.setattr(
+        "mysql_editor.ui.main_window.QInputDialog.getText",
+        lambda *args, **kwargs: (typed_prompts.append(args[2]) or "production", True),
+    )
+    try:
+        sql = "UPDATE invoices SET status = 'reviewed' WHERE id = 42;"
+        window._current_editor().setPlainText(sql)
+
+        window._execute_sql(sql)
+
+        assert len(typed_prompts) == 1
+        assert "PRODUCTION" in typed_prompts[0]
+        assert worker.submissions == []
+        assert "not submitted" in window.status.text().casefold()
+    finally:
+        window._query_running = False
+        window._jobs.clear()
+        for index in range(window.editors.count()):
+            editor = window.editors.widget(index)
+            if editor is not None:
+                editor.document().setModified(False)
+        window.close()
+        repository.close()
+        _APP.processEvents()

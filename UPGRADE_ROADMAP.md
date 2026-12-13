@@ -40,6 +40,10 @@ The interface should feel considered and quick on an ordinary Windows laptop as 
 
 ---
 
+## Reliability hardening record
+
+The workbench now treats a lost MySQL connection during an uncertain transaction outcome as ambiguous: cached table previews are invalidated instead of being restored as though the server definitely rolled back. Re-preview affected tables after reconnecting before editing or exporting. This protects local presentation integrity but cannot determine whether the server applied a statement or COMMIT; operators must verify the server-side outcome.
+
 ## 2. Current baseline and recent work
 
 The repository is already a native PySide6 application with horizontal workspace navigation, query tabs, a SQL editor, results grid, schema/history/snippet panels, background database worker, connection profiles, a local master-password gate, Windows Credential Manager storage, CSV/JSON/NDJSON export, a guided tour, and Windows installer/portable packaging.
@@ -908,3 +912,67 @@ Regression tests cover current-line comment/uncomment, selected multi-line block
 
 Automated Qt regression coverage verifies table-name filtering, view-type filtering, restoring all nodes when the filter is cleared, parent visibility for matching objects in a non-active schema, database-name matching, and the absence of worker/database requests during filtering.
 
+
+
+### Dashboard and workspace personalization — 13 December 2026
+
+**Implementation on branch `feat/customizable-dashboard`:** add a native Dashboard workspace page without replacing or resetting the SQL Editor. The dashboard reports the active connection state, selected schema, open query tabs, fetched rows, MySQL version, TLS policy, and last-query timing from existing local session state. Quick actions reuse the existing guarded navigation and connection flows. Starter templates create a new SQL tab and never submit SQL automatically.
+
+Dashboard customization is local and persisted with QSettings. Users can reorder and hide dashboard cards, choose a balanced two-column or focused single-column layout, and switch between comfortable and compact spacing. The dashboard inherits the shared dark/light/system design tokens and keeps credentials out of its display. Automated tests cover preference normalization, dashboard signals, template non-execution, and MainWindow navigation. Full CI and Windows visual QA remain release gates.
+
+
+### Realtime dashboard data and workspace integration — 13 December 2026
+
+**Implementation on branch `feat/customizable-dashboard`:** the dashboard refreshes local state from editor text/cursor/dirty-state, tab selection/creation/closure, schema metadata loading/filtering, result selection/filtering, opt-in query history, and saved-snippet changes. Its history and saved-query entries reopen in the native SQL editor; Run and Format shortcuts reuse the existing guarded editor workflows; connection and schema shortcuts reuse the existing dialogs and navigation paths.
+
+A low-frequency telemetry action runs on the existing database worker and reads only an allowlist of numeric `SHOW GLOBAL STATUS` counters (server uptime, connected/running threads, peak and total connections, questions, slow queries, bytes sent/received, and aborted connections). The UI samples every 15 seconds while the worker is idle and the application window is visible, pauses during SQL/connection operations, displays the exact sample time, and offers a manual refresh. Query execution and schema/history/saved-query changes update the local dashboard immediately through a coalesced Qt timer. The metrics request does not execute user SQL, write to query history, or persist credentials. Failed/denied samples and disconnected sessions explicitly show unavailable/not-connected values; prior counters are not presented as current.
+
+Regression coverage includes allowlisted metric parsing, worker-thread status sampling, stale-value clearing, live sample formatting, history/saved-query activation, dashboard Run/Format/History actions, and persisted customization. CI and Windows visual/packaged validation remain required before merge.
+
+
+### Professional team workflows and environment-aware SQL safeguards — 13 December 2026
+
+**Implementation on branch `feat/customizable-dashboard`:** add an explicit environment classification to saved connection profiles: Unclassified, Development, Staging, and Production. New profiles default to Development; existing version-1 settings databases migrate old profiles to Unclassified for operator review. Environment is visible in the connection selector, active connection badge, dashboard target, and query-tab connection identity. Changing environment therefore counts as a query-target change and is subject to the existing confirmation.
+
+Production and Unclassified profiles receive an additional pre-submit confirmation for each script containing statements the local SQL risk advisory classifies as medium or high. The confirmation identifies the profile, server, schema, statement number, risk category, and reason. Cancelling prevents the SQL submission. Development and Staging retain the existing high-impact advisory. Environment labels are local metadata and the SQL classifier is heuristic; neither is authorization or proof that low-risk SQL has no side effects. MySQL authentication, grants, roles, TLS verification, and organizational change approval remain authoritative.
+
+A new [TEAM-OPERATIONS.md](TEAM-OPERATIONS.md) guide documents recommended least-privilege deployment, environment profile review, strict TLS, workstation data handling, adoption checks, and current organization-level capability gaps. Regression tests cover schema migration, normalization, profile editing, query-tab environment identity, production write confirmation, cancellation, and low-risk statement behavior.
+
+**Release gate:** run the full supported Python matrix, MySQL 8.4 integration suite, dependency audit, and Windows packaging/install/uninstall/startup workflow on the latest branch head. Production/Unclassified confirmation remains a local user-interface safeguard—not a substitute for server-side policy or a centralized approval/audit system. Physical Windows visual QA and company-specific environment validation remain outstanding until performed.
+
+
+### Connection and SQL safety hardening follow-up — 13 December 2026
+
+**Implementation on branch `feat/customizable-dashboard`:**
+
+- The database worker now independently validates non-empty host/user inputs, the TCP port range, finite read/write timeouts, and the supported TLS policy before invoking MySQL Connector/Python. Unsupported policy values are rejected rather than falling through to Automatic TLS.
+- When a CA path is supplied in strict server-identity mode, the worker verifies that it points to an existing file before passing it to the driver.
+- Production-labelled profiles must use certificate and hostname verification. The connection dialog and database worker enforce the requirement independently, so the policy is not limited to one button path. A supplied private CA path is validated; with no explicit CA path, the driver can use its configured trust roots.
+- The SQL risk advisory now flags selected server-control and maintenance operations, including global/persistent setting changes, replica start/stop, locks, plugin changes, server administration, and table maintenance, in addition to existing destructive DDL and data mutations.
+- Production/Staging/Development/Unclassified badge colors are derived from shared theme tokens; the environment remains conveyed in text so color is not the sole signal.
+- Production-labelled connections require strict TLS identity verification, enforced in both the connection dialog and the database worker. Production mutation confirmations require the operator to type the exact phrase `PRODUCTION` after reviewing the target/risk summary; mismatch or cancellation prevents submission.
+- Added regression coverage for invalid TLS policy, missing CA files, bad ports/timeouts, Production strict-TLS enforcement, administrative SQL classification, and visible environment state.
+
+**Limitations:** TLS enforcement is local to this client. It does not configure server certificates, network policy, MySQL grants, account roles, or external approval workflows. The SQL classifier is heuristic and remains incomplete. Full Python/MySQL CI, dependency audit, Windows Qt/packaging checks, and physical Windows TLS verification remain release gates.
+
+
+
+### Read-only schema comparison and migration review — 13 December 2026
+
+**Implementation on branch `feat/customizable-dashboard`:** add same-server schema comparison from the Query menu. The worker reads visible schema names, object types, and SHOW CREATE TABLE/VIEW definitions on its existing connection; it does not switch the active schema or read table data. A bounded comparison reports source-only, destination-only, changed, type-changed, and identical objects. Definition normalization ignores the table-option AUTO_INCREMENT counter only in the engine/table-options clause.
+
+The result dialog provides per-object definition diffs and a review-only SQL draft. The draft contains CREATE TABLE statements only for source-only base tables. Changed objects receive diffs but no automatic ALTER; destination-only objects are preserved; views are excluded from automatic generation because their DEFINER and SQL SECURITY context needs operator review. There are no DROP statements, data-copy operations, or automatic SQL execution. The comparison is limited to 500 objects per schema and 8 MiB of combined DDL metadata.
+
+Regression tests cover identifier validation/quoting, definition normalization, source/destination object classifications, conservative migration generation, connection-worker read-only query behavior, same-schema rejection, and object limits. Full CI and physical Windows validation remain release gates.
+
+**Known scope:** same active MySQL server only; table/view definitions only. The tool does not currently generate column/index ALTER plans, compare routines/triggers/events/grants, infer foreign-key dependency order, migrate table data, or enforce deployment approval. Review generated SQL and deploy using the organization's existing change-management process.
+
+
+
+### Structural schema review and dependency-aware migration drafts — 13 December 2026
+
+**Implementation on branch `feat/customizable-dashboard`:** the same-server, metadata-only schema comparison now reads bounded column definitions, index component metadata, and foreign-key mappings in addition to SHOW CREATE TABLE/VIEW. Object results include field-level added/removed/changed column, index, and foreign-key groups where both table structures are available. A conservative review label highlights potentially destructive column removals, NOT NULL additions without defaults, type/nullability changes, uniqueness/index changes, and referential-integrity changes. Risk labels are advisory and do not generate executable ALTER statements.
+
+For source-only base tables, the review-only CREATE draft now rewrites same-schema foreign-key references to the destination schema and sorts the draft parent-before-child. If a foreign-key cycle, unresolved/invisible parent, incompatible destination object, or failed definition prevents a dependable order, affected table statements and their dependents are withheld and explained. Generated CREATE statements remain visible on their individual object rows as well as in the full ordered script. Structural risk reasons always remind operators to review the full DDL for table options and clauses outside the tracked metadata. Metadata row limits are enforced separately for columns, index components, and foreign-key components; metadata query failures stop the comparison rather than pretending the structure is identical.
+
+**Still outside scope:** cross-server comparison, data migration, ALTER/DROP generation, view deployment, routines/triggers/events, grants, semantic conversion analysis, lock-time estimation, rollback SQL, and organization approval. MySQL DDL may implicitly commit; the draft has no automatic rollback guarantee. Review server version compatibility, external references, data shape, permissions, execution plan, backup/restore strategy, and organizational change approval before deployment. Full CI and physical Windows acceptance remain release gates.

@@ -69,11 +69,13 @@ def dialog_context(tmp_path: Path, app):
 def test_duplicate_profile_creates_a_new_unsaved_draft(dialog_context):
     dialog, repository, _credentials = dialog_context
     assert dialog._profile_id == "analytics-profile"
+    assert dialog.environment.currentText() == "Development"
     dialog._duplicate_profile()
 
     assert dialog._profile_id is None
     assert dialog.profile.currentData() == ""
     assert dialog.profile_name.text() == "Analytics copy"
+    assert dialog.environment.currentText() == "Development"
     assert dialog.host.text() == "db.example.test"
     assert dialog.port.value() == 3307
     assert dialog.username.text() == "reporter"
@@ -85,15 +87,18 @@ def test_duplicate_profile_creates_a_new_unsaved_draft(dialog_context):
 def test_save_profile_updates_metadata_and_uses_credential_store(dialog_context, monkeypatch):
     dialog, repository, credentials = dialog_context
     dialog.profile_name.setText("Analytics reporting")
+    dialog.environment.setCurrentText("Production")
     dialog.host.setText("db-new.example.test")
     dialog._save_profile()
 
     profiles = repository.profiles()
     saved = next(profile for profile in profiles if profile.id == "analytics-profile")
     assert saved.name == "Analytics reporting"
+    assert saved.environment == "Production"
     assert saved.host == "db-new.example.test"
     assert credentials.passwords["analytics-profile"] == "sample-secret"
     assert dialog.profile.currentData() == "analytics-profile"
+    assert "[PRODUCTION]" in dialog.profile.currentText()
     assert dialog._profile_id == "analytics-profile"
 
 
@@ -136,6 +141,7 @@ def test_connection_dialog_controls_have_accessible_names_and_visual_keyboard_or
         dialog.duplicate_profile_button,
         dialog.delete_profile_button,
         dialog.profile_name,
+        dialog.environment,
         dialog.host,
         dialog.port,
         dialog.username,
@@ -206,3 +212,31 @@ def test_unlock_dialog_controls_have_accessible_names_and_keyboard_order(tmp_pat
     finally:
         dialog.close()
         repository.close()
+
+
+
+def test_connection_dialog_requires_identity_verified_tls_for_production(
+    dialog_context, monkeypatch,
+):
+    dialog, _repository, _credentials = dialog_context
+    warnings = []
+    monkeypatch.setattr(
+        QMessageBox,
+        "warning",
+        lambda *args, **kwargs: warnings.append(args),
+    )
+    dialog.environment.setCurrentText("Production")
+    dialog.tls.setCurrentText("Automatic TLS")
+
+    assert dialog._validate() is None
+    assert len(warnings) == 1
+    assert warnings[0][1] == "Production TLS policy"
+
+    dialog.tls.setCurrentText("Verify server identity")
+    warnings.clear()
+    config = dialog._validate()
+
+    assert warnings == []
+    assert config is not None
+    assert config["environment"] == "Production"
+    assert config["tls_mode"] == "Verify server identity"
