@@ -30,7 +30,8 @@ def test_dashboard_preferences_normalize_unknown_duplicate_and_invalid_values():
 
     assert preferences == {
         "order": [
-            "quick_actions", "overview", "connection", "open_tabs", "starter_queries"
+            "quick_actions", "overview", "server_metrics", "connection", "workspace_context",
+            "open_tabs", "recent_history", "saved_queries", "starter_queries"
         ],
         "visible": ["open_tabs", "overview"],
         "layout": "two-column",
@@ -102,7 +103,7 @@ def test_dashboard_customization_can_hide_reorder_and_change_density():
 
     preferences = dialog.preferences()
 
-    assert preferences["order"][0] == "quick_actions"
+    assert preferences["order"][0] == "server_metrics"
     assert "overview" not in preferences["visible"]
     assert preferences["layout"] == "single-column"
     assert preferences["density"] == "compact"
