@@ -231,3 +231,72 @@ def test_dashboard_transaction_shortcuts_follow_live_transaction_state():
     })
     assert not dashboard.action_buttons["commit"].isEnabled()
     assert not dashboard.action_buttons["rollback"].isEnabled()
+
+
+
+def test_dashboard_server_rates_use_counter_deltas_and_rebaseline_after_reset(monkeypatch):
+    sample_times = iter([10.0, 15.0, 20.0, 25.0])
+    monkeypatch.setattr("mysql_editor.ui.dashboard.monotonic", lambda: next(sample_times))
+    dashboard = DashboardWidget()
+
+    dashboard.update_server_metrics({
+        "questions": 1000,
+        "bytes_received": 10_000,
+        "bytes_sent": 4_096,
+    })
+    assert dashboard.server_values["questions_per_second"].text() == "Calibrating"
+
+    dashboard.update_server_metrics({
+        "questions": 1025,
+        "bytes_received": 20_000,
+        "bytes_sent": 8_192,
+    })
+    assert dashboard.server_values["questions_per_second"].text() == "5.0 q/s"
+    assert dashboard.server_values["bytes_received_per_second"].text() == "2.0 KiB/s"
+    assert dashboard.server_values["bytes_sent_per_second"].text() == "819.2 B/s"
+
+    dashboard.update_server_metrics({
+        "questions": 5,
+        "bytes_received": 25_000,
+        "bytes_sent": 8_192,
+    })
+    assert dashboard.server_values["questions_per_second"].text() == (
+        "Counter reset · recalibrating"
+    )
+    assert dashboard.server_values["bytes_received_per_second"].text() == "1.0 KiB/s"
+    assert dashboard.server_values["bytes_sent_per_second"].text() == "0.0 B/s"
+
+    dashboard.update_server_metrics({
+        "questions": 15,
+        "bytes_received": 30_000,
+        "bytes_sent": 9_216,
+    })
+    assert dashboard.server_values["questions_per_second"].text() == "2.0 q/s"
+    assert dashboard.server_values["bytes_received_per_second"].text() == "1.0 KiB/s"
+    assert dashboard.server_values["bytes_sent_per_second"].text() == "204.8 B/s"
+
+
+def test_dashboard_metric_freshness_marks_stale_samples_and_preserves_errors():
+    dashboard = DashboardWidget()
+    dashboard.update_server_metrics(
+        {"questions": 10},
+        observed_at="2026-12-13T12:00:00+00:00",
+    )
+    sampled_at = dashboard._last_metric_sample_at
+    assert sampled_at is not None
+
+    dashboard.refresh_metrics_freshness(now_monotonic=sampled_at + 44)
+    assert "Live server sample" in dashboard.metrics_status.text()
+
+    dashboard.refresh_metrics_freshness(now_monotonic=sampled_at + 46)
+    assert dashboard.metrics_status.text().startswith("Stale")
+    assert "46s ago" in dashboard.metrics_status.text()
+
+    dashboard.refresh_metrics_freshness(now_monotonic=sampled_at + 20)
+    assert "Live server sample" in dashboard.metrics_status.text()
+    assert not dashboard._metrics_stale
+
+    dashboard.update_server_metrics(error="SHOW GLOBAL STATUS was denied.")
+    dashboard.refresh_metrics_freshness(now_monotonic=sampled_at + 1_000)
+    assert "unavailable" in dashboard.metrics_status.text().casefold()
+    assert "denied" in dashboard.metrics_status.text()
