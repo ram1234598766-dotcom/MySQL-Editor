@@ -15,6 +15,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QCompleter, QPlainTextEdit, QTextEdit, QWidget
 
+from mysql_editor.core import iter_statement_spans
 from mysql_editor.ui.preferences import normalize_tab_width
 from mysql_editor.ui.theme import EDITOR_PALETTES, resolve_theme
 
@@ -537,6 +538,96 @@ class SqlEditor(QPlainTextEdit):
         """Enable or disable the current-line background while preserving bracket matches."""
         self._current_line_highlight_enabled = bool(enabled)
         self.highlight_current_line()
+
+    def set_cursor_line_column(self, line: int, column: int) -> tuple[int, int] | None:
+        """Move the caret to a one-based line/column, clamping columns to the line end.
+
+        Line numbers outside the current document and columns below one are rejected.
+        Column positions use the same Qt text-position units as the editor status display.
+        """
+        try:
+            target_line = int(line)
+            target_column = int(column)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        if target_line < 1 or target_line > self.blockCount() or target_column < 1:
+            return None
+
+        block = self.document().findBlockByNumber(target_line - 1)
+        if not block.isValid():
+            return None
+        end_cursor = QTextCursor(block)
+        end_cursor.movePosition(QTextCursor.MoveOperation.EndOfBlock)
+        maximum_column = max(1, end_cursor.positionInBlock() + 1)
+        actual_column = min(target_column, maximum_column)
+
+        cursor = QTextCursor(block)
+        cursor.setPosition(block.position() + actual_column - 1)
+        self.setTextCursor(cursor)
+        self.ensureCursorVisible()
+        self.highlight_current_line()
+        return target_line, actual_column
+
+    def navigate_statement(self, direction: int) -> bool:
+        """Move to the adjacent SQL statement using the MySQL script delimiter scanner.
+
+        The editor does not execute or modify SQL. DELIMITER directives are interpreted
+        exactly as they are for script execution, so a stored-program body is one stop.
+        Returns False at either end of the script; malformed directives raise ValueError.
+        """
+        if direction not in (-1, 1):
+            return False
+
+        source = self.toPlainText()
+        spans = list(iter_statement_spans(source))
+        if not spans:
+            return False
+
+        current_position = _python_index_from_utf16(
+            source,
+            self.textCursor().position(),
+        )
+        active_index = next(
+            (
+                index
+                for index, span in enumerate(spans)
+                if span.start <= current_position <= span.end
+            ),
+            None,
+        )
+
+        if active_index is not None:
+            target_index = active_index + direction
+        elif direction > 0:
+            target_index = next(
+                (
+                    index
+                    for index, span in enumerate(spans)
+                    if span.start > current_position
+                ),
+                len(spans),
+            )
+        else:
+            preceding = [
+                index
+                for index, span in enumerate(spans)
+                if span.end < current_position
+            ]
+            target_index = preceding[-1] if preceding else -1
+
+        if target_index < 0 or target_index >= len(spans):
+            return False
+
+        target_position = _qt_position_from_python_index(
+            source,
+            spans[target_index].start,
+        )
+        cursor = QTextCursor(self.document())
+        cursor.setPosition(target_position)
+        self.setTextCursor(cursor)
+        self.ensureCursorVisible()
+        self.highlight_current_line()
+        return True
 
     @staticmethod
     def _safe_identifiers(words) -> set[str]:
