@@ -1224,6 +1224,11 @@ def test_production_profile_requires_confirmation_for_bounded_writes(tmp_path, m
         return QMessageBox.StandardButton.Yes
 
     monkeypatch.setattr("mysql_editor.ui.main_window.QMessageBox.warning", confirm)
+    typed_prompts = []
+    monkeypatch.setattr(
+        "mysql_editor.ui.main_window.QInputDialog.getText",
+        lambda *args, **kwargs: (typed_prompts.append(args[2]) or "PRODUCTION", True),
+    )
     assert window.connection_badge.property("connectionEnvironment") == "Production"
     try:
         sql = "SELECT 1;" + chr(10) + "UPDATE invoices SET status = 'reviewed' WHERE id = 42;"
@@ -1239,6 +1244,8 @@ def test_production_profile_requires_confirmation_for_bounded_writes(tmp_path, m
         assert "mysql.prod.example:3307" in message
         assert "billing" in message
         assert "Statement 2 · MEDIUM" in message
+        assert len(typed_prompts) == 1
+        assert "PRODUCTION" in typed_prompts[0]
         assert len(worker.submissions) == 1
         assert worker.submissions[0][0] == "query"
         assert worker.submissions[0][1]["sql"] == sql
@@ -1333,6 +1340,40 @@ def test_unclassified_profile_also_requires_mutation_confirmation(tmp_path, monk
         assert "Statement 1 · MEDIUM" in warnings[0][1]
         assert len(worker.submissions) == 1
         assert worker.submissions[0][1]["sql"] == sql
+    finally:
+        window._query_running = False
+        window._jobs.clear()
+        for index in range(window.editors.count()):
+            editor = window.editors.widget(index)
+            if editor is not None:
+                editor.document().setModified(False)
+        window.close()
+        repository.close()
+        _APP.processEvents()
+
+
+
+def test_production_mutation_requires_exact_typed_confirmation_phrase(tmp_path, monkeypatch):
+    window, worker, repository = _environment_window(tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        "mysql_editor.ui.main_window.QMessageBox.warning",
+        lambda *_args, **_kwargs: QMessageBox.StandardButton.Yes,
+    )
+    typed_prompts = []
+    monkeypatch.setattr(
+        "mysql_editor.ui.main_window.QInputDialog.getText",
+        lambda *args, **kwargs: (typed_prompts.append(args[2]) or "production", True),
+    )
+    try:
+        sql = "UPDATE invoices SET status = 'reviewed' WHERE id = 42;"
+        window._current_editor().setPlainText(sql)
+
+        window._execute_sql(sql)
+
+        assert len(typed_prompts) == 1
+        assert "PRODUCTION" in typed_prompts[0]
+        assert worker.submissions == []
+        assert "not submitted" in window.status.text().casefold()
     finally:
         window._query_running = False
         window._jobs.clear()
