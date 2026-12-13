@@ -1,6 +1,8 @@
 """Offscreen regression tests for SQL completion and result filtering."""
 import os
 
+import pytest
+
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QEvent, Qt
@@ -1416,7 +1418,7 @@ def test_editor_keyboard_help_documents_line_editing_shortcuts():
 
 def test_go_to_line_column_uses_one_based_coordinates_and_clamps_to_line_end():
     editor = SqlEditor()
-    editor.setPlainText("SELECT 1\\nFROM orders")
+    editor.setPlainText("SELECT 1\nFROM orders")
     try:
         assert editor.set_cursor_line_column(2, 999) == (2, len("FROM orders") + 1)
         assert editor.textCursor().blockNumber() == 1
@@ -1436,7 +1438,7 @@ def test_go_to_line_column_uses_one_based_coordinates_and_clamps_to_line_end():
 
 def test_go_to_line_column_handles_empty_lines_and_end_of_document():
     editor = SqlEditor()
-    editor.setPlainText("SELECT 1\\n\\nFROM orders")
+    editor.setPlainText("SELECT 1\n\nFROM orders")
     try:
         assert editor.set_cursor_line_column(2, 1) == (2, 1)
         assert editor.textCursor().blockNumber() == 1
@@ -1444,7 +1446,7 @@ def test_go_to_line_column_handles_empty_lines_and_end_of_document():
 
         last_column = len("FROM orders") + 1
         assert editor.set_cursor_line_column(3, last_column) == (3, last_column)
-        assert editor.textCursor().position() == len("SELECT 1\\n\\nFROM orders")
+        assert editor.textCursor().position() == len("SELECT 1\n\nFROM orders")
     finally:
         editor.deleteLater()
         _APP.processEvents()
@@ -1452,7 +1454,7 @@ def test_go_to_line_column_handles_empty_lines_and_end_of_document():
 
 def test_statement_navigation_uses_mysql_boundaries_and_never_wraps():
     editor = SqlEditor()
-    source = "SELECT '🧡';\\nSELECT 'a;b';\\nSELECT 3;"
+    source = "SELECT '🧡';\nSELECT 'a;b';\nSELECT 3;"
     try:
         editor.setPlainText(source)
         cursor = editor.textCursor()
@@ -1482,9 +1484,9 @@ def test_statement_navigation_uses_mysql_boundaries_and_never_wraps():
 def test_statement_navigation_treats_delimited_stored_program_body_as_one_stop():
     editor = SqlEditor()
     source = (
-        "DELIMITER $$\\n"
-        "CREATE PROCEDURE demo() BEGIN SELECT 1; SELECT 2; END$$\\n"
-        "DELIMITER ;\\n"
+        "DELIMITER $$\n"
+        "CREATE PROCEDURE demo() BEGIN SELECT 1; SELECT 2; END$$\n"
+        "DELIMITER ;\n"
         "SELECT 3;"
     )
     try:
@@ -1507,7 +1509,7 @@ def test_statement_navigation_treats_delimited_stored_program_body_as_one_stop()
 
 def test_statement_navigation_rejects_malformed_delimiter_without_moving_cursor():
     editor = SqlEditor()
-    editor.setPlainText("DELIMITER\\nSELECT 1;")
+    editor.setPlainText("DELIMITER\nSELECT 1;")
     try:
         cursor = editor.textCursor()
         cursor.setPosition(0)
@@ -1517,7 +1519,7 @@ def test_statement_navigation_rejects_malformed_delimiter_without_moving_cursor(
             editor.navigate_statement(1)
 
         assert editor.textCursor().position() == 0
-        assert editor.toPlainText() == "DELIMITER\\nSELECT 1;"
+        assert editor.toPlainText() == "DELIMITER\nSELECT 1;"
     finally:
         editor.deleteLater()
         _APP.processEvents()
