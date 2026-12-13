@@ -546,14 +546,13 @@ def compare_schema_object_maps(
                 )
                 if structure_diff:
                     risk = assess_structure_risk(structure_diff)
+                    full_ddl_review = (
+                        "This advisory does not model every DDL clause. Review the full definition "
+                        "for engine, partitioning, CHECK constraints, table options, and other changes."
+                    )
+                    risk["reasons"] = list(risk["reasons"]) + [full_ddl_review]
                     if risk["level"] == "none":
-                        risk = {
-                            "level": "unknown",
-                            "reasons": [
-                                "The DDL differs outside the tracked column, index, or foreign-key fields. "
-                                "Review engine, partitioning, table options, and other clauses manually."
-                            ],
-                        }
+                        risk["level"] = "unknown"
                 else:
                     risk = {
                         "level": "unknown",
@@ -663,6 +662,12 @@ def compare_schema_object_maps(
         for name in ordered_tables
         if name not in failed_tables and name in statements_by_table
     ]
+    for item in changes:
+        if item["status"] == "source_only" and item["source_type"] == "BASE TABLE":
+            item["migration_sql"] = (
+                statements_by_table.get(item["name"], "")
+                if item["name"] not in failed_tables else ""
+            )
     script = ""
     if migration_statements:
         script = (

@@ -240,6 +240,8 @@ def test_schema_migration_qualifies_local_foreign_keys_and_orders_parents_first(
         "migration_sql"
     ].index("CREATE TABLE " + q + "target" + q + "." + q + "child" + q)
     assert f"REFERENCES {q}target{q}.{q}parent{q}" in result["migration_sql"]
+    generated_child = next(item for item in result["objects"] if item["name"] == "child")
+    assert f"CREATE TABLE {q}target{q}.{q}child{q}" in generated_child["migration_sql"]
 
 
 def test_schema_migration_withholds_cyclic_foreign_key_dependencies():
