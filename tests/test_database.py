@@ -2788,3 +2788,37 @@ def test_connection_options_normalize_valid_timeout_and_port_strings():
     assert options["read_timeout"] == 120
     assert options["write_timeout"] == 45
     assert options["allow_local_infile"] is False
+
+
+
+def test_production_connection_requires_strict_server_identity_tls():
+    import pytest
+
+    base = {
+        "host": "mysql.prod.example",
+        "username": "operator",
+        "environment": "Production",
+    }
+    for tls_mode in ("Automatic TLS", "Disabled"):
+        with pytest.raises(ValueError, match="Production connection profiles require"):
+            DatabaseWorker._connect_options({**base, "tls_mode": tls_mode})
+
+    options = DatabaseWorker._connect_options({
+        **base,
+        "tls_mode": "Verify server identity",
+    })
+    assert options["ssl_disabled"] is False
+    assert options["ssl_verify_cert"] is True
+    assert options["ssl_verify_identity"] is True
+
+
+def test_production_tls_policy_is_case_insensitive_for_environment_label():
+    import pytest
+
+    with pytest.raises(ValueError, match="Production connection profiles require"):
+        DatabaseWorker._connect_options({
+            "host": "mysql.prod.example",
+            "username": "operator",
+            "environment": " production ",
+            "tls_mode": "Automatic TLS",
+        })
