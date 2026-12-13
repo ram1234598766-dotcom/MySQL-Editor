@@ -12,7 +12,7 @@ import threading
 import time
 import uuid
 import math
-from datetime import date, datetime, time as dtime, timezone
+from datetime import UTC, date, datetime, time as dtime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
@@ -591,7 +591,7 @@ class DatabaseWorker(QThread):
             return {
                 "ok": True,
                 "metrics": parse_dashboard_status_rows(rows),
-                "observed_at": datetime.now(timezone.utc).isoformat(),
+                "observed_at": datetime.now(UTC).isoformat(),
             }
         # Reading already-fetched rows from the local SQLite spool does not require
         # an active MySQL connection and never re-executes the user's SQL.
