@@ -470,7 +470,30 @@ def test_risk_advisory_flags_server_control_and_table_maintenance_operations():
         assert risk == "high", f"{statement!r} was classified {risk}: {message}"
 
 
-def test_risk_advisory_does_not_promote_session_settings_or_transaction_start():
+def test_risk_advisory_flags_account_management_and_dynamic_sql():
+    high_impact = (
+        "ALTER USER 'app'@'%' IDENTIFIED BY 'new-secret'",
+        "DROP USER IF EXISTS 'retired'@'localhost'",
+        "ALTER ROLE analyst WITH SYSTEM_USER",
+        "DROP ROLE IF EXISTS obsolete_role",
+        "SET PASSWORD FOR 'app'@'%' = 'new-secret'",
+        "SET ROLE ALL",
+        "SET SESSION sql_log_bin = 0",
+        "SET @@SESSION.sql_log_bin = 0",
+        "PREPARE dangerous_stmt FROM @sql_text",
+        "EXECUTE dangerous_stmt USING @value",
+        "RESTART",
+        "IMPORT TABLESPACE",
+        "EXPORT TABLESPACE",
+    )
+
+    for statement in high_impact:
+        risk, message = classify_statement(statement)
+        assert risk == "high", f"{statement!r} was classified {risk}: {message}"
+
+
+def test_risk_advisory_does_not_promote_unrelated_session_settings_or_quoted_words():
     assert classify_statement("SET SESSION sql_mode = 'STRICT_ALL_TABLES'")[0] == "low"
     assert classify_statement("START TRANSACTION")[0] == "low"
-    assert classify_statement("SELECT 'FLUSH PRIVILEGES'")[0] == "low"
+    assert classify_statement("SELECT 'EXECUTE dangerous_stmt'")[0] == "low"
+    assert classify_statement("SELECT 'ALTER USER' /* SET ROLE ALL */")[0] == "low"

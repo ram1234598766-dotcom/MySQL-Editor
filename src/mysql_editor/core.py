@@ -317,6 +317,7 @@ _TOP_LEVEL_COMMANDS = frozenset({
     "TRUNCATE", "GRANT", "REVOKE", "SET", "CALL", "LOAD", "RENAME", "ANALYZE",
     "OPTIMIZE", "REPAIR", "FLUSH", "RESET", "SHUTDOWN", "INSTALL", "UNINSTALL",
     "PURGE", "KILL", "LOCK", "UNLOCK", "CHANGE", "START", "STOP", "CLONE",
+    "PREPARE", "EXECUTE", "RESTART", "IMPORT", "EXPORT",
 })
 
 
@@ -419,9 +420,14 @@ def _classify_statement_core_heuristic(sql: str) -> tuple[str, str]:
     if command in {
         "DROP", "TRUNCATE", "ALTER", "GRANT", "REVOKE", "RENAME", "FLUSH",
         "RESET", "SHUTDOWN", "INSTALL", "UNINSTALL", "PURGE", "KILL", "LOCK",
-        "UNLOCK", "CHANGE", "CLONE",
+        "UNLOCK", "CHANGE", "CLONE", "RESTART", "IMPORT", "EXPORT",
     }:
         return "high", f"{command} can change database, security, session, or server state."
+    if command in {"PREPARE", "EXECUTE"}:
+        return "high", (
+            f"{command} can introduce or run dynamically prepared SQL whose effects "
+            "are not visible to this local statement check."
+        )
     if command in {"ANALYZE", "OPTIMIZE", "REPAIR"} and re.match(
         rf"{command}\s+TABLE\b", body
     ):
@@ -433,14 +439,23 @@ def _classify_statement_core_heuristic(sql: str) -> tuple[str, str]:
         rf"{command}\s+(?:REPLICA|SLAVE|GROUP_REPLICATION)\b", body
     ):
         return "high", f"{command} REPLICA/SLAVE changes replication state."
-    if command == "CREATE" and re.match(
-        r"CREATE\s+(?:OR\s+REPLACE\s+)?(?:USER|ROLE)\b", body
+    if command in {"CREATE", "ALTER", "DROP"} and re.match(
+        rf"{command}\s+(?:OR\s+REPLACE\s+)?(?:USER|ROLE)\b", body
     ):
-        return "high", "CREATE USER or CREATE ROLE changes database access."
+        return "high", f"{command} USER or ROLE changes database access."
     if command == "SET" and re.match(
         r"SET\s+(?:GLOBAL\b|PERSIST(?:_ONLY)?\b|@@(?:GLOBAL|PERSIST(?:_ONLY)?)\b)", body
     ):
         return "high", "SET GLOBAL/PERSIST changes server-wide configuration."
+    if command == "SET" and re.match(
+        r"SET\s+(?:(?:SESSION|LOCAL)\s+)?(?:ROLE\b|PASSWORD\b|SQL_LOG_BIN\b)|"
+        r"SET\s+@@(?:(?:SESSION|LOCAL|GLOBAL)\.)?(?:ROLE|SQL_LOG_BIN)\b",
+        body,
+    ):
+        return "high", (
+            "SET ROLE, PASSWORD, or SQL_LOG_BIN changes session authorization, "
+            "account credentials, or binary logging."
+        )
     if command in {"UPDATE", "DELETE"} and not _has_top_level_keyword(
         masked, "WHERE", command_start
     ):
