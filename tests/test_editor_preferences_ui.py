@@ -895,3 +895,70 @@ def test_table_preview_page_error_stops_source_requests_but_reports_cached_rows(
         repository.close()
         _APP.processEvents()
 
+
+
+
+def test_dashboard_navigation_metrics_templates_and_local_customization(tmp_path, monkeypatch):
+    settings = SettingsStub()
+    monkeypatch.setattr("mysql_editor.ui.main_window.QSettings", lambda: settings)
+    repository = LocalRepository(tmp_path / "dashboard-integration.sqlite3")
+    worker = StubWorker()
+    profile = {
+        "id": "profile-dashboard", "name": "Development", "host": "localhost",
+        "port": 3306, "username": "reader",
+    }
+    config = {
+        "host": "localhost", "port": 3306, "username": "reader",
+        "default_schema": "app_db", "tls_mode": "Verify identity",
+    }
+    window = MainWindow(
+        worker, repository, object(), profile, config,
+        {"database": "app_db", "server_version": "8.4.3"},
+    )
+    try:
+        original_editor = window._current_editor()
+        assert isinstance(original_editor, SqlEditor)
+        original_editor.setPlainText("SELECT 1;")
+
+        window._navigate("Dashboard")
+        _APP.processEvents()
+
+        assert window.workspace_stack.currentWidget() is window.dashboard
+        assert window.workspace_nav_buttons["Dashboard"].isChecked()
+        assert window.dashboard.metric_values["connection"].text() == "Connected"
+        assert window.dashboard.metric_values["schema"].text() == "app_db"
+        assert window.dashboard.metric_values["tabs"].text() == "1"
+        assert window.dashboard.connection_values["server"].text() == "8.4.3"
+        assert window.dashboard.connection_values["tls"].text() == "Verify identity"
+        assert window.dashboard.open_tabs_list.count() == 1
+
+        # Starter templates open a new document; they never call the database worker.
+        before_submissions = len(worker.submissions)
+        window.dashboard.template_buttons["tables"].click()
+        _APP.processEvents()
+        assert window.workspace_stack.currentWidget() is window.center
+        assert window.editors.count() == 2
+        assert "information_schema.TABLES" in window._current_editor().toPlainText()
+        assert len(worker.submissions) == before_submissions
+
+        preferences = {
+            "order": ["quick_actions", "overview", "connection", "open_tabs", "starter_queries"],
+            "visible": ["quick_actions", "overview", "open_tabs"],
+            "layout": "single-column",
+            "density": "compact",
+        }
+        window._apply_dashboard_preferences(preferences)
+        assert settings.values["ui/dashboardLayout"] == "single-column"
+        assert settings.values["ui/dashboardDensity"] == "compact"
+        assert settings.values["ui/dashboardVisible"] == ["quick_actions", "overview", "open_tabs"]
+
+        window._navigate("Dashboard")
+        _APP.processEvents()
+        assert window.dashboard._card_widgets["connection"].isHidden()
+        assert not window.dashboard._card_widgets["quick_actions"].isHidden()
+        assert window.dashboard.current_preferences()["order"][0] == "quick_actions"
+        assert window.editors.widget(0).toPlainText() == "SELECT 1;"
+    finally:
+        window.close()
+        repository.close()
+        _APP.processEvents()
