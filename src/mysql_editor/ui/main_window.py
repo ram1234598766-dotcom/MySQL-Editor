@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
     QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFontDialog, QFormLayout,
     QHBoxLayout, QHeaderView, QInputDialog, QLabel, QListWidget, QListWidgetItem,
     QLineEdit, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton, QSpinBox,
-    QSplitter, QTabWidget, QTableView, QToolButton, QTreeWidget, QTreeWidgetItem,
+    QSplitter, QStackedWidget, QTabWidget, QTableView, QToolButton, QTreeWidget, QTreeWidgetItem,
     QVBoxLayout, QWidget,
 )
 
@@ -52,6 +52,10 @@ from mysql_editor.ui.explain_plan import ExplainPlanDialog, ExplainPlanError, ex
 from mysql_editor.update_checker import UpdateCheckResult, UpdateCheckThread, is_safe_release_url
 from mysql_editor.recent_files import (
     MAX_RECENT_SQL_FILES, normalize_recent_sql_paths, record_recent_sql_path,
+)
+from mysql_editor.ui.dashboard import (
+    DEFAULT_DASHBOARD_PREFERENCES, DashboardPreferencesDialog, DashboardWidget,
+    normalize_dashboard_preferences,
 )
 
 
@@ -431,6 +435,12 @@ class MainWindow(QMainWindow):
         self._last_sql = ""
         self._last_saved_paths: dict[int, str] = {}
         self._settings = QSettings()
+        self._dashboard_preferences = normalize_dashboard_preferences(
+            self._settings.value("ui/dashboardOrder", None),
+            self._settings.value("ui/dashboardVisible", None),
+            self._settings.value("ui/dashboardLayout", "two-column"),
+            self._settings.value("ui/dashboardDensity", "comfortable"),
+        )
         self._update_checks_enabled = normalize_boolean_preference(
             self._settings.value("updates/automaticCheck", False), False
         )
@@ -561,8 +571,8 @@ class MainWindow(QMainWindow):
         navigation_layout.setSpacing(6)
         self.workspace_nav_buttons: dict[str, QToolButton] = {}
         for label, icon in [
-            ("SQL Editor", "▤"), ("Connections", "◇"), ("Schema explorer", "▦"),
-            ("Query history", "◷"), ("Saved queries", "☆"),
+            ("Dashboard", "⌂"), ("SQL Editor", "▤"), ("Connections", "◇"),
+            ("Schema explorer", "▦"), ("Query history", "◷"), ("Saved queries", "☆"),
         ]:
             button = QToolButton()
             button.setText(f"{icon}  {label}")
@@ -573,6 +583,7 @@ class MainWindow(QMainWindow):
             button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
             button.setAccessibleName(label)
             button.setToolTip({
+                "Dashboard": "View session metrics, quick actions and open SQL tabs",
                 "SQL Editor": "Return to the SQL editor",
                 "Connections": "Manage and switch MySQL connections",
                 "Schema explorer": "Browse databases, tables and views",
@@ -800,7 +811,19 @@ class MainWindow(QMainWindow):
         self.editor_results_split.setStretchFactor(1, 3)
         self.editor_results_split.setSizes([470, 300])
         center_layout.addWidget(self.editor_results_split, 1)
-        body.addWidget(self.center)
+
+        self.dashboard = DashboardWidget(self)
+        self.dashboard.action_requested.connect(self._handle_dashboard_action)
+        self.dashboard.template_requested.connect(self._use_dashboard_template)
+        self.dashboard.tab_requested.connect(self._focus_dashboard_tab)
+        self.dashboard.customize_requested.connect(self.customize_dashboard)
+        self.workspace_stack = QStackedWidget()
+        self.workspace_stack.setObjectName("workspaceStack")
+        self.workspace_stack.setAccessibleName("Dashboard and SQL editor workspace")
+        self.workspace_stack.addWidget(self.dashboard)
+        self.workspace_stack.addWidget(self.center)
+        self.workspace_stack.setCurrentWidget(self.center)
+        body.addWidget(self.workspace_stack)
 
         self.inspector_tabs = QTabWidget()
         self.inspector_tabs.setAccessibleName("Workspace inspector")
@@ -1048,6 +1071,10 @@ class MainWindow(QMainWindow):
             )
             density_group.addAction(action)
             density_menu.addAction(action)
+
+        dashboard_menu = settings_menu.addMenu("Dashboard")
+        self._action(dashboard_menu, "Customize dashboard…", "", self.customize_dashboard)
+        self._action(dashboard_menu, "Restore dashboard defaults", "", self.reset_dashboard_preferences)
 
         updates_menu = settings_menu.addMenu("Updates")
         self.update_checks_action = QAction("Automatically check for updates at startup", self)
@@ -1446,6 +1473,14 @@ class MainWindow(QMainWindow):
                 button.setChecked(label == destination)
 
     def _navigate(self, destination: str):
+        if destination == "Dashboard":
+            self._set_workspace_nav(destination)
+            self.workspace_stack.setCurrentWidget(self.dashboard)
+            self._refresh_dashboard()
+            fade_in(self.dashboard, self._settings)
+            return
+
+        self.workspace_stack.setCurrentWidget(self.center)
         if destination == "SQL Editor":
             self._set_workspace_nav(destination)
             if self._current_editor():
@@ -1468,6 +1503,94 @@ class MainWindow(QMainWindow):
 
         if destination in {"Schema explorer", "Query history", "Saved queries"}:
             fade_in(self.inspector_tabs, self._settings)
+
+    def _refresh_dashboard(self) -> None:
+        """Refresh the dashboard from current local session state without network work."""
+        dashboard = getattr(self, "dashboard", None)
+        if dashboard is None:
+            return
+        host = str(self.config.get("host", "MySQL") or "MySQL")
+        port = self.config.get("port", 3306)
+        profile_name = str(self.profile.get("name", "Connection") or "Connection")
+        schema = (
+            self._active_schema_name
+            or self.connect_result.get("database")
+            or self.config.get("default_schema")
+            or ""
+        )
+        open_tabs = []
+        for index in range(self.editors.count()):
+            editor = self.editors.widget(index)
+            if isinstance(editor, SqlEditor):
+                open_tabs.append({
+                    "label": self.editors.tabText(index),
+                    "modified": editor.document().isModified(),
+                })
+        dashboard.update_snapshot({
+            "connection_state": "Connected" if self._connection_available else "Disconnected",
+            "connection_target": f"{profile_name} · {host}:{port}",
+            "schema": str(schema),
+            "server_version": str(self.connect_result.get("server_version", "MySQL")),
+            "tls_mode": str(self.config.get("tls_mode", "Automatic TLS")),
+            "open_tabs": open_tabs,
+            "rows_fetched": self._result_fetched_row_count,
+            "last_duration_ms": self._last_duration,
+            "query_running": self._query_running,
+        })
+
+    def _handle_dashboard_action(self, action: str) -> None:
+        """Route dashboard shortcuts through the same guarded workspace actions."""
+        if action == "new_query":
+            self._navigate("SQL Editor")
+            self.new_query_tab()
+        elif action == "connect":
+            self._navigate("Connections")
+        elif action == "schema":
+            self._navigate("Schema explorer")
+        elif action == "saved":
+            self._navigate("Saved queries")
+
+    def _use_dashboard_template(self, sql: str) -> None:
+        """Open a starter statement in a new tab; dashboard templates never auto-run."""
+        if not isinstance(sql, str) or not sql.strip():
+            return
+        self._navigate("SQL Editor")
+        self.new_query_tab(sql)
+
+    def _focus_dashboard_tab(self, index: int) -> None:
+        """Switch to an existing SQL tab selected from the dashboard."""
+        if not 0 <= index < self.editors.count():
+            return
+        self._navigate("SQL Editor")
+        self.editors.setCurrentIndex(index)
+        editor = self._current_editor()
+        if editor is not None:
+            editor.setFocus()
+
+    def customize_dashboard(self) -> None:
+        """Open the card/layout editor and persist only validated local preferences."""
+        dialog = DashboardPreferencesDialog(self._dashboard_preferences, self)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self._apply_dashboard_preferences(dialog.preferences())
+
+    def _apply_dashboard_preferences(self, preferences: object) -> None:
+        normalized = normalize_dashboard_preferences(
+            preferences.get("order") if isinstance(preferences, dict) else None,
+            preferences.get("visible") if isinstance(preferences, dict) else None,
+            preferences.get("layout") if isinstance(preferences, dict) else None,
+            preferences.get("density") if isinstance(preferences, dict) else None,
+        )
+        self._dashboard_preferences = normalized
+        self._settings.setValue("ui/dashboardOrder", normalized["order"])
+        self._settings.setValue("ui/dashboardVisible", normalized["visible"])
+        self._settings.setValue("ui/dashboardLayout", normalized["layout"])
+        self._settings.setValue("ui/dashboardDensity", normalized["density"])
+        self.dashboard.apply_preferences(normalized)
+        self.status.setText("Dashboard layout and card preferences saved.")
+
+    def reset_dashboard_preferences(self) -> None:
+        """Restore the standard dashboard card order, visibility and spacing."""
+        self._apply_dashboard_preferences(DEFAULT_DASHBOARD_PREFERENCES)
 
     def _insert_tour_example(self):
         editor = self._current_editor()
@@ -1711,6 +1834,7 @@ class MainWindow(QMainWindow):
         editor.selectionChanged.connect(lambda ed=editor: self._update_editor_position(ed))
         self._update_editor_position(editor)
         editor.setFocus()
+        self._refresh_dashboard()
 
     def _update_editor_position(self, editor: SqlEditor | None = None):
         """Show the active editor cursor position and selected character count."""
@@ -5678,6 +5802,7 @@ class MainWindow(QMainWindow):
         self.connection_details.setAccessibleName("Active MySQL connection details")
         self.connection_details.setAccessibleDescription(details)
         self._sync_connection_controls()
+        self._refresh_dashboard()
 
     def show_safety_info(self):
         QMessageBox.information(
