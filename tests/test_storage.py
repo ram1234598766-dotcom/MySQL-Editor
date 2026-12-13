@@ -344,3 +344,29 @@ def test_version_two_settings_database_migrates_execution_audit_table(tmp_path: 
         assert "statement_index" in columns
     finally:
         migrated.close()
+
+
+
+def test_execution_audit_keeps_latest_events_from_large_script_batch(tmp_path: Path):
+    repo = LocalRepository(tmp_path / "settings.sqlite3")
+    try:
+        events = [
+            {
+                "statement_index": index,
+                "statement_count": 2500,
+                "risk_level": "low",
+                "status": "success",
+                "duration_ms": index,
+                "rows_fetched": 0,
+                "affected_rows": 0,
+                "warning_count": 0,
+            }
+            for index in range(1, 2501)
+        ]
+        repo.add_audit_events("Dev", "Development", "app", events)
+        rows = repo.audit_events(limit=2000)
+        assert len(rows) == 2000
+        assert rows[0]["statement_index"] == 2500
+        assert rows[-1]["statement_index"] == 501
+    finally:
+        repo.close()

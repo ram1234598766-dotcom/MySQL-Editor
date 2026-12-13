@@ -265,7 +265,8 @@ class LocalRepository:
                 return default
             return min(max(parsed, 0), 9_000_000_000_000_000)
 
-        for event in events[:100]:
+        # Retain the newest records from unusually large multi-statement scripts.
+        for event in events[-2000:]:
             if not isinstance(event, dict):
                 continue
             statement_count = max(1, bounded_integer(event.get("statement_count"), 1))
