@@ -502,6 +502,14 @@ def compare_schema_object_maps(
                 )
                 if structure_diff:
                     risk = assess_structure_risk(structure_diff)
+                    if risk["level"] == "none":
+                        risk = {
+                            "level": "unknown",
+                            "reasons": [
+                                "The DDL differs outside the tracked column, index, or foreign-key fields. "
+                                "Review engine, partitioning, table options, and other clauses manually."
+                            ],
+                        }
                 else:
                     risk = {
                         "level": "unknown",

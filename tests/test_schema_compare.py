@@ -353,3 +353,36 @@ def test_create_table_rewrite_preserves_cross_schema_foreign_key_target():
         referenced_schemas={"external_parent": "shared"},
     )
     assert f"REFERENCES {q}shared{q}.{q}external_parent{q}" in output
+
+
+
+def test_untracked_table_option_changes_are_review_required_not_low_risk():
+    q = chr(96)
+    structure = {
+        "columns": [{"name": "id", "column_type": "int", "nullable": "NO", "position": 1}],
+        "indexes": [],
+        "foreign_keys": [],
+    }
+    result = compare_schema_object_maps(
+        "source",
+        "target",
+        {
+            "thing": {
+                "type": "BASE TABLE",
+                "definition": f"CREATE TABLE {q}thing{q} (id int) ENGINE=InnoDB",
+                "structure": structure,
+            }
+        },
+        {
+            "thing": {
+                "type": "BASE TABLE",
+                "definition": f"CREATE TABLE {q}thing{q} (id int) ENGINE=MyISAM",
+                "structure": structure,
+            }
+        },
+    )
+    item = result["objects"][0]
+    assert item["status"] == "changed"
+    assert item["risk_level"] == "unknown"
+    assert any("partitioning" in reason for reason in item["risk_reasons"])
+    assert result["risk_counts"]["unknown"] == 1
