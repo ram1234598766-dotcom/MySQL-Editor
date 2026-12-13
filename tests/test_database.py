@@ -3080,3 +3080,44 @@ def test_compare_schemas_stops_when_schema_exceeds_object_limit():
     result = worker._compare_schemas("source", "target")
     assert result["ok"] is False
     assert "500" in result["error"]
+
+
+
+def test_compare_schemas_rejects_empty_create_definition_as_incomplete_metadata():
+    worker = DatabaseWorker()
+    q = chr(96)
+
+    class Cursor:
+        def __init__(self):
+            self.description = []
+            self.rows = []
+            self.row = None
+
+        def execute(self, query, params=None):
+            if "information_schema.SCHEMATA" in query:
+                self.rows = [("source",), ("target",)]
+            elif "information_schema.TABLES" in query:
+                self.rows = [("missing_ddl", "BASE TABLE")] if params[0] == "source" else []
+            elif query.startswith("SHOW CREATE TABLE"):
+                self.description = [("Table",), ("Create Table",)]
+                self.row = ("missing_ddl", "")
+            else:
+                raise AssertionError(f"Unexpected comparison SQL: {query}")
+
+        def fetchall(self):
+            return list(self.rows)
+
+        def fetchone(self):
+            return self.row
+
+        def close(self):
+            pass
+
+    class Connection:
+        def cursor(self):
+            return Cursor()
+
+    worker._connection = Connection()
+    result = worker._compare_schemas("source", "target")
+    assert result["ok"] is False
+    assert "empty CREATE definition" in result["error"]

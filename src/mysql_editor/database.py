@@ -1756,6 +1756,15 @@ class DatabaseWorker(QThread):
                         ),
                     }
                 definition = str(row[ddl_index] or "")
+                if not definition.strip():
+                    return {
+                        "ok": False,
+                        "error": (
+                            f"MySQL returned an empty CREATE definition for "
+                            f"{safe_identifier(schema)}.{safe_identifier(object_name)}. "
+                            "The comparison was stopped rather than treating missing metadata as identical."
+                        ),
+                    }
                 size = len(definition.encode("utf-8"))
                 if size > MAX_SCHEMA_COMPARE_DDL_BYTES:
                     return {
