@@ -400,6 +400,7 @@ class MainWindow(QMainWindow):
         self.config = config
         self.connect_result = connect_result
         self._transaction_open = bool(connect_result.get("transaction_open", False))
+        self._transaction_action_pending = False
         self._connection_available = True
         self._disconnect_pending = False
         self._jobs: dict[str, tuple[str, dict]] = {}
@@ -1438,6 +1439,11 @@ class MainWindow(QMainWindow):
         if action == "disconnect" and self._query_running:
             self._report_query_busy("connection")
             return None
+        if action in {"commit", "rollback"} and self._transaction_action_pending:
+            self.status.setText(
+                "Transaction action already queued · wait for MySQL to finish before retrying."
+            )
+            return None
         # Keep a single SQL task active even if another entry point bypasses editor buttons.
         if self._cell_edit_pending and action in database_actions:
             self.status.setText(
@@ -1460,6 +1466,10 @@ class MainWindow(QMainWindow):
             self._latest_query_sequence = task_sequence
         self._jobs[job_id] = (action, context or {})
         self.worker.submit(action, payload, job_id)
+        if action in {"commit", "rollback"}:
+            self._transaction_action_pending = True
+            self._sync_connection_controls()
+            self._queue_dashboard_refresh()
         if action == "query":
             self._cancellation_requested = False
             self._query_running = True
@@ -1608,6 +1618,7 @@ class MainWindow(QMainWindow):
                 for index, item in enumerate(self._query_results)
             ],
             "transaction_open": self._transaction_open,
+            "transaction_action_pending": self._transaction_action_pending,
             "history_enabled": self.repository.history_enabled(),
             "history_count": len(history_entries),
             "recent_history": history_entries,
@@ -4571,6 +4582,7 @@ class MainWindow(QMainWindow):
             self._refresh_dashboard()
             return
         if action in {"commit", "rollback"}:
+            self._transaction_action_pending = False
             if result.get("ok"):
                 self._transaction_open = bool(result.get("transaction_open", False))
                 if action == "commit":
@@ -5876,8 +5888,8 @@ class MainWindow(QMainWindow):
         self.run_button.setEnabled(idle)
         self.run_selection_button.setEnabled(idle)
         self.explain_button.setEnabled(idle)
-        self.commit_button.setEnabled(idle)
-        self.rollback_button.setEnabled(idle)
+        self.commit_button.setEnabled(idle and not self._transaction_action_pending)
+        self.rollback_button.setEnabled(idle and not self._transaction_action_pending)
         self.stop_button.setEnabled(self._query_running)
         self.schema_refresh_button.setEnabled(
             available and self._schema_request_id is None and not self._cell_edit_pending
@@ -5940,6 +5952,7 @@ class MainWindow(QMainWindow):
         self.connection_details.setAccessibleName("Lost MySQL connection details")
         self.connection_details.setAccessibleDescription(details)
         self._transaction_open = False
+        self._transaction_action_pending = False
         self._connection_available = False
         self._dashboard_metrics.clear()
         self.dashboard.update_server_metrics(connected=False)
