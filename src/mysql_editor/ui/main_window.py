@@ -434,6 +434,10 @@ class MainWindow(QMainWindow):
         self._last_duration = 0
         self._last_sql = ""
         self._last_saved_paths: dict[int, str] = {}
+        self._dashboard_metrics_pending = False
+        self._dashboard_metrics: dict[str, int] = {}
+        self._dashboard_history_entries: list[dict] = []
+        self._dashboard_saved_query_entries: list[dict] = []
         self._settings = QSettings()
         self._dashboard_preferences = normalize_dashboard_preferences(
             self._settings.value("ui/dashboardOrder", None),
@@ -467,6 +471,13 @@ class MainWindow(QMainWindow):
         self._filter_debounce_timer.setSingleShot(True)
         self._filter_debounce_timer.setInterval(300)
         self._filter_debounce_timer.timeout.connect(self._dispatch_spool_filter)
+        self._dashboard_ui_refresh_timer = QTimer(self)
+        self._dashboard_ui_refresh_timer.setSingleShot(True)
+        self._dashboard_ui_refresh_timer.setInterval(80)
+        self._dashboard_ui_refresh_timer.timeout.connect(self._refresh_dashboard)
+        self._dashboard_metrics_timer = QTimer(self)
+        self._dashboard_metrics_timer.setInterval(15_000)
+        self._dashboard_metrics_timer.timeout.connect(self._request_dashboard_metrics)
         try:
             font_size = int(self._settings.value("ui/editorFontSize", 10))
         except (TypeError, ValueError):
@@ -486,6 +497,8 @@ class MainWindow(QMainWindow):
         self._build_menus()
         self.new_query_tab()
         self._update_connection_status()
+        self._dashboard_metrics_timer.start()
+        QTimer.singleShot(600, self._request_dashboard_metrics)
         QTimer.singleShot(150, self.refresh_schema)
         QTimer.singleShot(1400, self._maybe_check_for_updates_on_startup)
 
@@ -662,6 +675,7 @@ class MainWindow(QMainWindow):
         self.editors.setTabPosition(QTabWidget.TabPosition.North)
         self.editors.tabCloseRequested.connect(self.close_query_tab)
         self.editors.currentChanged.connect(self._update_editor_actions)
+        self.editors.currentChanged.connect(self._queue_dashboard_refresh)
         self.editors.tabBar().setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.editors.tabBar().customContextMenuRequested.connect(self._show_editor_tab_context)
 
@@ -697,6 +711,7 @@ class MainWindow(QMainWindow):
             "smaller results are filtered locally. " + RESULT_EXPORT_SEMANTICS
         )
         self.result_filter.textChanged.connect(self._filter_results)
+        self.result_filter.textChanged.connect(self._queue_dashboard_refresh)
         self.query_meta = QLabel("Ready")
         self.query_meta.setObjectName("mutedText")
         self.query_meta.setAccessibleName("Query execution status and row count")
@@ -863,6 +878,7 @@ class MainWindow(QMainWindow):
             "Expand a database to load its objects before searching them."
         )
         self.schema_filter.textChanged.connect(self._filter_schema_tree)
+        self.schema_filter.textChanged.connect(self._queue_dashboard_refresh)
         schema_layout.addWidget(self.schema_filter)
         self.schema_filter_status = QLabel(
             "Expand a database to load its tables and views. Filtering stays local."
@@ -1389,8 +1405,9 @@ class MainWindow(QMainWindow):
     def _mysql_task_pending(self) -> bool:
         """Return whether a connection-bound task is queued or being processed."""
         connection_actions = {
-            "query", "schema", "schema_objects", "table_preview", "inspect_schema_object",
-            "update_table_cell", "use_schema", "commit", "rollback", "disconnect",
+            "query", "schema", "schema_objects", "table_preview", "table_preview_page",
+            "inspect_schema_object", "update_table_cell", "use_schema", "commit", "rollback",
+            "disconnect", "dashboard_metrics",
         }
         return any(
             action in connection_actions
@@ -1399,8 +1416,9 @@ class MainWindow(QMainWindow):
 
     def _dispatch(self, action: str, payload: dict, context: dict | None = None):
         database_actions = {
-            "query", "schema", "schema_objects", "table_preview", "inspect_schema_object",
-            "update_table_cell", "use_schema", "commit", "rollback",
+            "query", "schema", "schema_objects", "table_preview", "table_preview_page",
+            "inspect_schema_object", "update_table_cell", "use_schema", "commit", "rollback",
+            "dashboard_metrics",
         }
         if action in database_actions and (
             not self._connection_available or self._disconnect_pending
@@ -1448,6 +1466,9 @@ class MainWindow(QMainWindow):
             self.rollback_button.setEnabled(False)
             self.query_meta.setText("Queued…")
             self.status.setText("Query queued…")
+            self._queue_dashboard_refresh()
+        elif action == "dashboard_metrics":
+            self._dashboard_metrics_pending = True
         elif action in EXPORT_ACTIONS:
             format_name = EXPORT_FORMAT_LABELS[action.removeprefix("export_")]
             self.status.setText(f"{format_name} export queued…")
@@ -1505,6 +1526,27 @@ class MainWindow(QMainWindow):
         if destination in {"Schema explorer", "Query history", "Saved queries"}:
             fade_in(self.inspector_tabs, self._settings)
 
+    def _queue_dashboard_refresh(self, *_args) -> None:
+        """Coalesce frequent editor/result events into one responsive dashboard update."""
+        timer = getattr(self, "_dashboard_ui_refresh_timer", None)
+        if timer is not None:
+            timer.start()
+
+    def _request_dashboard_metrics(self) -> None:
+        """Queue a low-frequency global-status sample when the MySQL worker is idle."""
+        if (
+            self._dashboard_metrics_pending
+            or not self._connection_available
+            or self._disconnect_pending
+            or self._query_running
+            or self._cell_edit_pending
+            or self._mysql_task_pending()
+        ):
+            return
+        job_id = self._dispatch("dashboard_metrics", {})
+        if not job_id:
+            self._dashboard_metrics_pending = False
+
     def _refresh_dashboard(self) -> None:
         """Refresh the dashboard from current local session state without network work."""
         dashboard = getattr(self, "dashboard", None)
@@ -1527,6 +1569,17 @@ class MainWindow(QMainWindow):
                     "label": self.editors.tabText(index),
                     "modified": editor.document().isModified(),
                 })
+        editor = self._current_editor()
+        active_index = self.editors.currentIndex()
+        active_label = self.editors.tabText(active_index) if active_index >= 0 else "No active SQL tab"
+        editor_state = "No editor"
+        if editor is not None:
+            editor_state = "Modified" if editor.document().isModified() else "Saved"
+        loaded_schema_objects = sum(
+            len(tables) for tables in self._schema_tables_by_schema.values()
+        )
+        history_entries = list(self._dashboard_history_entries)
+        saved_entries = list(self._dashboard_saved_query_entries)
         dashboard.update_snapshot({
             "connection_state": "Connected" if self._connection_available else "Disconnected",
             "connection_target": f"{profile_name} · {host}:{port}",
@@ -1534,6 +1587,15 @@ class MainWindow(QMainWindow):
             "server_version": str(self.connect_result.get("server_version", "MySQL")),
             "tls_mode": str(self.config.get("tls_mode", "Automatic TLS")),
             "open_tabs": open_tabs,
+            "active_tab": active_label,
+            "editor_state": editor_state,
+            "schema_objects": f"{len(self._schema_databases):,} schemas · {loaded_schema_objects:,} tables/views",
+            "result_sets": len(self._query_results),
+            "history_enabled": self.repository.history_enabled(),
+            "history_count": len(history_entries),
+            "recent_history": history_entries,
+            "saved_count": len(saved_entries),
+            "saved_queries": saved_entries,
             "rows_fetched": self._result_fetched_row_count,
             "last_duration_ms": self._last_duration,
             "query_running": self._query_running,
@@ -1550,6 +1612,14 @@ class MainWindow(QMainWindow):
             self._navigate("Schema explorer")
         elif action == "saved":
             self._navigate("Saved queries")
+        elif action == "history":
+            self._navigate("Query history")
+        elif action == "run_current":
+            self._navigate("SQL Editor")
+            self.execute_current()
+        elif action == "format_current":
+            self._navigate("SQL Editor")
+            self.format_current_sql()
 
     def _use_dashboard_template(self, sql: str) -> None:
         """Open a starter statement in a new tab; dashboard templates never auto-run."""
@@ -1831,6 +1901,7 @@ class MainWindow(QMainWindow):
         editor.document().setModified(False)
         editor.textChanged.connect(lambda ed=editor: self._update_tab_title(ed))
         editor.textChanged.connect(self._queue_find_count_refresh)
+        editor.textChanged.connect(self._queue_dashboard_refresh)
         editor.cursorPositionChanged.connect(lambda ed=editor: self._update_editor_position(ed))
         editor.selectionChanged.connect(lambda ed=editor: self._update_editor_position(ed))
         self._update_editor_position(editor)
@@ -1861,6 +1932,7 @@ class MainWindow(QMainWindow):
         self.editor_position.setToolTip(
             f"Line {line}, column {column}; {selected_length:,} selected character(s)."
         )
+        self._queue_dashboard_refresh()
 
     def _update_tab_title(self, editor):
         index = self.editors.indexOf(editor)
@@ -1868,6 +1940,7 @@ class MainWindow(QMainWindow):
             return
         label = self.editors.tabText(index).removesuffix(" *")
         self.editors.setTabText(index, label + (" *" if editor.document().isModified() else ""))
+        self._queue_dashboard_refresh()
 
     def close_query_tab(self, index: int):
         editor = self.editors.widget(index)
@@ -1886,6 +1959,7 @@ class MainWindow(QMainWindow):
             editor.deleteLater()
         if self.editors.count() == 0:
             self.new_query_tab()
+        self._queue_dashboard_refresh()
 
     def _show_editor_tab_context(self, point):
         tab_bar = self.editors.tabBar()
