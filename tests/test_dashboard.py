@@ -125,3 +125,69 @@ def test_dashboard_apply_preferences_hides_cards_and_restores_defaults():
     dashboard.apply_preferences(DEFAULT_DASHBOARD_PREFERENCES)
     assert dashboard.current_preferences() == DEFAULT_DASHBOARD_PREFERENCES
     assert not dashboard._card_widgets["connection"].isHidden()
+
+
+
+def test_live_server_metrics_are_formatted_with_a_visible_sample_time():
+    dashboard = DashboardWidget()
+    dashboard.update_server_metrics(
+        {
+            "uptime_seconds": 90061,
+            "threads_connected": 8,
+            "threads_running": 2,
+            "max_used_connections": 14,
+            "slow_queries": 3,
+            "questions": 1200,
+            "connections": 99,
+            "bytes_received": 4096,
+            "bytes_sent": 8192,
+            "aborted_connects": 1,
+        },
+        observed_at="2026-12-13T12:00:00+00:00",
+    )
+
+    assert dashboard.server_values["uptime_seconds"].text() == "1d 1h"
+    assert dashboard.server_values["threads_connected"].text() == "8"
+    assert dashboard.server_values["threads_running"].text() == "2"
+    assert dashboard.server_values["questions"].text() == "1,200"
+    assert dashboard.server_values["bytes_received"].text() == "4,096"
+    assert "Live server sample" in dashboard.metrics_status.text()
+    assert "12:00:00" in dashboard.metrics_status.text()
+
+
+def test_live_server_metrics_show_unavailable_and_disconnected_states():
+    dashboard = DashboardWidget()
+    dashboard.update_server_metrics(error="SHOW GLOBAL STATUS was denied.")
+    assert "unavailable" in dashboard.metrics_status.text().casefold()
+    assert "denied" in dashboard.metrics_status.text()
+
+    dashboard.update_server_metrics(connected=False)
+    assert dashboard.server_values["questions"].text() == "Not connected"
+    assert not dashboard.refresh_metrics_button.isEnabled()
+
+
+def test_dashboard_recent_history_and_saved_query_items_emit_open_requests():
+    dashboard = DashboardWidget()
+    opened_sql = []
+    opened_paths = []
+    dashboard.query_requested.connect(opened_sql.append)
+    dashboard.saved_query_requested.connect(opened_paths.append)
+    dashboard.update_snapshot({
+        "connection_state": "Connected",
+        "history_enabled": True,
+        "recent_history": [{
+            "created_at": "12:00",
+            "status": "success",
+            "sql_text": "SELECT [REDACTED] FROM orders;",
+        }],
+        "saved_queries": [{
+            "name": "daily-report.sql",
+            "path": "C:/MySQL-Editor/saved_queries/daily-report.sql",
+        }],
+    })
+
+    dashboard.recent_history_list.itemActivated.emit(dashboard.recent_history_list.item(0))
+    dashboard.saved_queries_list.itemActivated.emit(dashboard.saved_queries_list.item(0))
+
+    assert opened_sql == ["SELECT [REDACTED] FROM orders;"]
+    assert opened_paths == ["C:/MySQL-Editor/saved_queries/daily-report.sql"]
