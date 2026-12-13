@@ -437,10 +437,6 @@ class LineNumberArea(QWidget):
     def __init__(self, editor: SqlEditor):
         super().__init__(editor)
         self.editor = editor
-
-    def __init__(self, editor: SqlEditor):
-        super().__init__(editor)
-        self.editor = editor
         self.setAccessibleName("SQL editor line numbers and bookmarks")
         self.setAccessibleDescription(
             "Click a line number to toggle a bookmark. Use Ctrl+F2 to toggle, "
@@ -1221,13 +1217,14 @@ class SqlEditor(QPlainTextEdit):
             return
         painter = QPainter(self.line_number_area)
         painter.fillRect(event.rect(), QColor(self._theme_palette["gutter_background"]))
+        bookmarked_lines = set(self.bookmarked_line_numbers())
         block = self.firstVisibleBlock()
         number = block.blockNumber()
         top = int(self.blockBoundingGeometry(block).translated(self.contentOffset()).top())
         bottom = top + int(self.blockBoundingRect(block).height())
         while block.isValid() and top <= event.rect().bottom():
             if block.isVisible() and bottom >= event.rect().top():
-                if number + 1 in self.bookmarked_line_numbers():
+                if number + 1 in bookmarked_lines:
                     marker_size = 6
                     marker_top = int(top + (self.fontMetrics().height() - marker_size) / 2)
                     painter.setPen(Qt.PenStyle.NoPen)
