@@ -1543,6 +1543,7 @@ class MainWindow(QMainWindow):
             or self._disconnect_pending
             or self._query_running
             or self._cell_edit_pending
+            or not self.isVisible()
             or self._mysql_task_pending()
         ):
             return
@@ -5579,7 +5580,8 @@ class MainWindow(QMainWindow):
             )
             if answer != QMessageBox.StandardButton.Yes:
                 return
-        self._write_current_editor(str(path))
+        if self._write_current_editor(str(path)):
+            self._refresh_saved_queries()
 
     def find_text(self):
         self._show_find_replace(replace=False)
