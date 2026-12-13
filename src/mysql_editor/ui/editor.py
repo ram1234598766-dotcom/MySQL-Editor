@@ -437,9 +437,24 @@ class LineNumberArea(QWidget):
     def __init__(self, editor: SqlEditor):
         super().__init__(editor)
         self.editor = editor
+        self.setAccessibleName("SQL editor line numbers and bookmarks")
+        self.setAccessibleDescription(
+            "Click a line number to toggle a bookmark. Use Ctrl+F2 to toggle, "
+            "F2 for the next bookmark, and Shift+F2 for the previous bookmark."
+        )
+        self.setToolTip("Click to toggle a bookmark on this line.")
 
     def sizeHint(self):
         return QSize(self.editor.line_number_area_width(), 0)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            block = self.editor.block_at_gutter_y(event.position().y())
+            if block.isValid():
+                self.editor.toggle_bookmark(block.blockNumber())
+                event.accept()
+                return
+        super().mousePressEvent(event)
 
     def paintEvent(self, event):
         self.editor.paint_line_numbers(event)
@@ -455,6 +470,7 @@ class SqlEditor(QPlainTextEdit):
         self._tab_width_spaces = 4
         self._line_numbers_visible = True
         self._current_line_highlight_enabled = True
+        self._bookmarks: list[QTextCursor] = []
         self.line_number_area = LineNumberArea(self)
         self.highlighter = SqlHighlighter(self.document())
         self.setObjectName("sqlEditor")
@@ -463,8 +479,9 @@ class SqlEditor(QPlainTextEdit):
             "Write MySQL queries here. Press Ctrl+Space to open completion and Ctrl+/ to toggle "
             "MySQL line comments on the current line or selected lines. Use Alt+Up/Down to move "
             "lines, Ctrl+Shift+D to duplicate lines, Tab/Shift+Tab to indent or outdent selected "
-            "lines, Ctrl+G to go to a line/column, and F6/Shift+F6 to navigate SQL statements. "
-            "Enter preserves indentation; matching brackets are highlighted."
+            "lines, Ctrl+G to go to a line/column, F6/Shift+F6 to navigate SQL statements, "
+            "and Ctrl+F2/F2/Shift+F2 to manage bookmarks. Click the line-number gutter to toggle "
+            "a bookmark. Enter preserves indentation; matching brackets are highlighted."
         )
         self.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
         font = QFont("Cascadia Code")
@@ -502,6 +519,7 @@ class SqlEditor(QPlainTextEdit):
         self.blockCountChanged.connect(self.update_line_number_area_width)
         self.updateRequest.connect(self.update_line_number_area)
         self.cursorPositionChanged.connect(self.highlight_current_line)
+        self.document().contentsChanged.connect(self.line_number_area.update)
         self.update_line_number_area_width(0)
         self.highlight_current_line()
 
@@ -1092,11 +1110,89 @@ class SqlEditor(QPlainTextEdit):
         self.ensureCursorVisible()
         self.highlight_current_line()
 
+    def bookmarked_line_numbers(self) -> tuple[int, ...]:
+        """Return sorted one-based bookmark lines, discarding invalid document cursors."""
+        lines: set[int] = set()
+        valid: list[QTextCursor] = []
+        for bookmark in self._bookmarks:
+            block = bookmark.block()
+            if not bookmark.isNull() and block.isValid():
+                valid.append(bookmark)
+                lines.add(block.blockNumber() + 1)
+        self._bookmarks = valid
+        return tuple(sorted(lines))
+
+    def toggle_bookmark(self, block_number: int | None = None) -> bool:
+        """Toggle a bookmark on a document block; return True when one was added."""
+        block = (
+            self.document().findBlockByNumber(int(block_number))
+            if block_number is not None
+            else self.textCursor().block()
+        )
+        if not block.isValid():
+            return False
+
+        target_line = block.blockNumber()
+        for index, bookmark in enumerate(self._bookmarks):
+            if not bookmark.isNull() and bookmark.blockNumber() == target_line:
+                self._bookmarks.pop(index)
+                self.line_number_area.update()
+                return False
+
+        bookmark = QTextCursor(block)
+        bookmark.setKeepPositionOnInsert(False)
+        self._bookmarks.append(bookmark)
+        self._bookmarks.sort(key=lambda item: item.blockNumber() if not item.isNull() else -1)
+        self.line_number_area.update()
+        return True
+
+    def navigate_bookmark(self, direction: int) -> bool:
+        """Move to the adjacent bookmark without wrapping around the document."""
+        if direction not in (-1, 1):
+            return False
+        self.bookmarked_line_numbers()
+        current_line = self.textCursor().blockNumber()
+        ordered = sorted(
+            (bookmark for bookmark in self._bookmarks if not bookmark.isNull() and bookmark.block().isValid()),
+            key=lambda item: item.blockNumber(),
+        )
+        candidates = (
+            [bookmark for bookmark in ordered if bookmark.blockNumber() > current_line]
+            if direction > 0
+            else [bookmark for bookmark in reversed(ordered) if bookmark.blockNumber() < current_line]
+        )
+        if not candidates:
+            return False
+
+        target = QTextCursor(candidates[0])
+        target.clearSelection()
+        self.setTextCursor(target)
+        self.ensureCursorVisible()
+        self.highlight_current_line()
+        self.line_number_area.update()
+        return True
+
     def line_number_area_width(self) -> int:
         if not self._line_numbers_visible:
             return 0
         digits = max(2, len(str(max(1, self.blockCount()))))
-        return 18 + self.fontMetrics().horizontalAdvance("9") * digits
+        # Reserve a compact marker lane before the right-aligned line numbers.
+        return 30 + self.fontMetrics().horizontalAdvance("9") * digits
+
+    def block_at_gutter_y(self, y: float):
+        """Return the visible QTextBlock under a line-number gutter click."""
+        block = self.firstVisibleBlock()
+        top = self.blockBoundingGeometry(block).translated(self.contentOffset()).top()
+        while block.isValid():
+            height = self.blockBoundingRect(block).height()
+            bottom = top + height
+            if block.isVisible() and top <= y < bottom:
+                return block
+            block = block.next()
+            top = bottom
+            if top > self.line_number_area.height():
+                break
+        return self.document().findBlockByNumber(-1)
 
     def update_line_number_area_width(self, _):
         self.setViewportMargins(self.line_number_area_width(), 0, 0, 0)
@@ -1121,12 +1217,21 @@ class SqlEditor(QPlainTextEdit):
             return
         painter = QPainter(self.line_number_area)
         painter.fillRect(event.rect(), QColor(self._theme_palette["gutter_background"]))
+        bookmarked_lines = set(self.bookmarked_line_numbers())
         block = self.firstVisibleBlock()
         number = block.blockNumber()
         top = int(self.blockBoundingGeometry(block).translated(self.contentOffset()).top())
         bottom = top + int(self.blockBoundingRect(block).height())
         while block.isValid() and top <= event.rect().bottom():
             if block.isVisible() and bottom >= event.rect().top():
+                if number + 1 in bookmarked_lines:
+                    marker_size = 6
+                    marker_top = int(top + (self.fontMetrics().height() - marker_size) / 2)
+                    painter.setPen(Qt.PenStyle.NoPen)
+                    painter.setBrush(QColor(self._theme_palette["keyword"]))
+                    painter.drawEllipse(4, marker_top, marker_size, marker_size)
+                    painter.setBrush(Qt.BrushStyle.NoBrush)
+
                 color = (
                     self._theme_palette["gutter_active_text"]
                     if number == self.textCursor().blockNumber()
@@ -1134,7 +1239,7 @@ class SqlEditor(QPlainTextEdit):
                 )
                 painter.setPen(QColor(color))
                 painter.drawText(
-                    0, top, self.line_number_area.width() - 8, self.fontMetrics().height(),
+                    12, top, self.line_number_area.width() - 20, self.fontMetrics().height(),
                     Qt.AlignmentFlag.AlignRight, str(number + 1),
                 )
             block = block.next()
@@ -1520,6 +1625,19 @@ class SqlEditor(QPlainTextEdit):
         key = event.key()
         popup = self._completer.popup()
         modifiers = event.modifiers()
+        if key == Qt.Key.Key_F2:
+            popup.hide()
+            if modifiers & Qt.KeyboardModifier.ControlModifier:
+                self.toggle_bookmark()
+            elif modifiers & Qt.KeyboardModifier.ShiftModifier:
+                self.navigate_bookmark(-1)
+            elif modifiers == Qt.KeyboardModifier.NoModifier:
+                self.navigate_bookmark(1)
+            else:
+                super().keyPressEvent(event)
+                return
+            event.accept()
+            return
         if (
             key in (Qt.Key.Key_Slash, Qt.Key.Key_Question)
             and modifiers & Qt.KeyboardModifier.ControlModifier

@@ -939,6 +939,9 @@ class MainWindow(QMainWindow):
         self._action(edit_menu, "Find…", "Ctrl+F", self.find_text)
         self._action(edit_menu, "Replace…", "Ctrl+H", self.replace_text)
         self._action(edit_menu, "Go to Line / Column…", "Ctrl+G", self.go_to_line_column)
+        self._action(edit_menu, "Toggle Bookmark", "", self.toggle_editor_bookmark)
+        self._action(edit_menu, "Previous Bookmark", "", lambda: self.navigate_editor_bookmark(-1))
+        self._action(edit_menu, "Next Bookmark", "", lambda: self.navigate_editor_bookmark(1))
         edit_menu.addSeparator()
         self._action(edit_menu, "Indent selected lines", "", lambda: self._run_editor_command("indent_selected_lines"))
         self._action(edit_menu, "Outdent selected lines", "", lambda: self._run_editor_command("outdent_selected_lines"))
@@ -1491,6 +1494,38 @@ class MainWindow(QMainWindow):
     def _current_editor(self) -> SqlEditor | None:
         editor = self.editors.currentWidget()
         return editor if isinstance(editor, SqlEditor) else None
+
+    def toggle_editor_bookmark(self) -> bool:
+        """Toggle a bookmark on the active SQL editor's current line."""
+        editor = self._current_editor()
+        if editor is None:
+            self.status.setText("No SQL editor is active.")
+            return False
+        line = editor.textCursor().blockNumber() + 1
+        added = editor.toggle_bookmark()
+        self.status.setText(
+            f"Bookmark added to line {line:,}."
+            if added else f"Bookmark removed from line {line:,}."
+        )
+        return added
+
+    def navigate_editor_bookmark(self, direction: int) -> bool:
+        """Navigate to the next or previous bookmark in the active SQL tab."""
+        editor = self._current_editor()
+        if editor is None:
+            self.status.setText("No SQL editor is active.")
+            return False
+        if direction not in (-1, 1):
+            return False
+
+        label = "next" if direction > 0 else "previous"
+        if not editor.navigate_bookmark(direction):
+            self.status.setText(f"There is no {label} bookmark in this query tab.")
+            return False
+        self._update_editor_position(editor)
+        line = editor.textCursor().blockNumber() + 1
+        self.status.setText(f"Moved to bookmark on line {line:,}.")
+        return True
 
     def go_to_line_column(self) -> None:
         """Open an accessible one-based line/column navigator for the active SQL tab."""
