@@ -129,7 +129,7 @@ The master password unlocks this installation only. It is not an online account,
 
 ## Connect to MySQL
 
-The connection form supports a profile selector, profile name, host, port, username, password, default schema, TLS policy, optional CA certificate path, and read/write timeouts.
+The connection form supports a profile selector, profile name, host, port, username, password, default schema, TLS policy, optional CA certificate path, and read/write timeouts. Use **Import…** and **Export…** to distribute versioned JSON connection-profile bundles across workstations. Bundles contain connection metadata only: database passwords, Credential Manager identifiers, local profile IDs, and machine-specific CA file paths are excluded. Imports validate the schema, allowed TLS/environment combinations and timeout bounds, create fresh local profile IDs, rename collisions, and save the entire batch atomically. Recipients enter their own MySQL credentials and configure local CA paths.
 
 ### Host and port
 - Use **127.0.0.1** or **localhost** when a MySQL server is running on the same computer and accepts that connection.

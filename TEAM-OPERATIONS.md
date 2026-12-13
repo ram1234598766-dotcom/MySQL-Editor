@@ -4,6 +4,11 @@ This guide describes how to evaluate and operate MySQL Editor in a development t
 
 ## Product scope
 
+## Distributing workstation connection profiles
+
+MySQL Editor can export and import versioned, credential-free JSON profile bundles. Teams can use these files to standardize profile names, host/port targets, schemas, environments, TLS mode, and connection timeouts across workstations. The bundle intentionally excludes passwords, Windows Credential Manager identifiers, local profile IDs, and CA file paths. Every recipient gets new local profile IDs, enters their own MySQL credentials, and configures any workstation-specific CA certificate path. Production bundles are accepted only with identity-verified TLS. Imports are validated and inserted as one local transaction; duplicate names are renamed rather than overwritten. These bundles are convenient configuration handoffs, not signed policy, centralized management, SSO, or an authorization boundary.
+
+
 MySQL Editor is a **local-first Windows desktop SQL workbench** for developers, database engineers, DBAs, and data operators who work directly with MySQL. The application connects from the user's Windows workstation to the configured MySQL server. It does not require a hosted account, cloud relay, central workspace, agent, telemetry service, or synchronization backend.
 
 The current product is a pre-release desktop application. It is not an enterprise identity provider, centralized database access gateway, migration orchestrator, compliance archive, or organization-wide policy service.

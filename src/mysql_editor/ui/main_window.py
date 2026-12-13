@@ -3994,10 +3994,9 @@ class MainWindow(QMainWindow):
             edit_context = cached_preview.get("table_edit")
             if isinstance(edit_context, dict):
                 edit_context["enabled"] = False
-                edit_context["reason"] = str(
-                    result.get("preview_invalidation_reason")
-                    or "A partial transaction rollback may have changed this preview. "
-                    "Refresh the table before editing or exporting."
+                edit_context["reason"] = (
+                    "This preview may be stale after ROLLBACK TO SAVEPOINT; "
+                    "refresh the table before editing or exporting."
                 )
         if preview_rollback_rows:
             self._restore_table_preview_rows(
@@ -4119,11 +4118,10 @@ class MainWindow(QMainWindow):
                 else:
                     reason = str(edit_context.get("reason") or "this preview is read-only.")
                     self.status.setText(f"Table preview loaded · {reason}")
-            if preview_invalidated_result_ids:
+            if action == "query" and preview_invalidated_result_ids:
                 current_status = self.status.text().strip()
-                notice = str(
-                    result.get("preview_invalidation_reason")
-                    or "Cached table previews were invalidated after a partial transaction rollback. "
+                notice = (
+                    "ROLLBACK TO SAVEPOINT completed · cached table previews are invalidated. "
                     "Re-preview affected tables before editing or exporting."
                 )
                 self.status.setText(f"{current_status} · {notice}" if current_status else notice)

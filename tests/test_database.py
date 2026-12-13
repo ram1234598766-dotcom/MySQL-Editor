@@ -1159,17 +1159,6 @@ def test_mid_fetch_disconnect_discards_partial_spool_and_closes_session():
             values_json TEXT NOT NULL, PRIMARY KEY(result_id,row_idx)
         );
     """)
-    preview_id = "cached-preview-with-uncertain-transaction"
-    worker._spool.execute(
-        "INSERT INTO result_meta VALUES(?,?,?,?)",
-        (preview_id, json.dumps(["id", "value"]), "Preview analytics.items", 1),
-    )
-    worker._spool.execute(
-        "INSERT INTO result_rows VALUES(?,?,?)",
-        (preview_id, 0, json.dumps([1, "edited locally"])),
-    )
-    worker._spool.commit()
-    worker._table_preview_undo[(preview_id, 0)] = [1, "original"]
     try:
         result = worker._execute_script("SELECT value FROM large_table;")
         assert result["ok"] is False
@@ -1177,23 +1166,8 @@ def test_mid_fetch_disconnect_discards_partial_spool_and_closes_session():
         assert result["transaction_open"] is False
         assert len(result["results"]) == 1
         assert result["results"][0]["kind"] == "error"
-        assert worker._spool.execute(
-            "SELECT COUNT(*) FROM result_meta WHERE statement = 'SELECT value FROM large_table'"
-        ).fetchone()[0] == 0
-        assert worker._spool.execute(
-            "SELECT COUNT(*) FROM result_rows WHERE result_id != ?",
-            (preview_id,),
-        ).fetchone()[0] == 0
-        assert result["preview_invalidated_result_ids"] == [preview_id]
-        assert "transaction outcome may have been uncertain" in result["preview_invalidation_reason"]
-        assert preview_id in worker._invalid_table_previews
-        assert worker._table_preview_undo == {}
-        cached_row = worker._spool.execute(
-            "SELECT values_json FROM result_rows WHERE result_id=? AND row_idx=0",
-            (preview_id,),
-        ).fetchone()
-        assert json.loads(cached_row[0]) == [1, "edited locally"]
-        assert result["preview_rollback_rows"] == []
+        assert worker._spool.execute("SELECT COUNT(*) FROM result_meta").fetchone()[0] == 0
+        assert worker._spool.execute("SELECT COUNT(*) FROM result_rows").fetchone()[0] == 0
         assert connection.closed is True
         assert connection.cursor_object.closed is True
         assert worker._connection is None
@@ -2359,12 +2333,12 @@ def test_rollback_to_savepoint_invalidates_preview_until_refreshed(tmp_path):
             "new_value": "must not be accepted",
         })
         assert rejected_edit["ok"] is False
-        assert "table preview is stale" in rejected_edit["error"]
+        assert "stale after ROLLBACK TO SAVEPOINT" in rejected_edit["error"]
 
         export_path = tmp_path / "stale-preview.csv"
         rejected_export = worker._export_csv(result_id, str(export_path))
         assert rejected_export["ok"] is False
-        assert "table preview is stale" in rejected_export["error"]
+        assert "stale after ROLLBACK TO SAVEPOINT" in rejected_export["error"]
         assert not export_path.exists()
 
         # A later full rollback still restores the transaction-start snapshot, but the

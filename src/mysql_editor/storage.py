@@ -145,23 +145,32 @@ class LocalRepository:
         self.set_setting("master_password_hash", digest)
 
     def save_profile(self, profile: ConnectionProfile) -> None:
+        """Save one profile using the same atomic batch path as profile imports."""
+        self.save_profiles([profile])
+
+    def save_profiles(self, profiles: list[ConnectionProfile]) -> None:
+        """Persist a validated profile batch in one SQLite transaction."""
+        items = list(profiles)
+        if not items:
+            return
         now = self.now()
         with self._db:
-            self._db.execute("""
-                INSERT INTO profiles
-                  (id,name,environment,host,port,username,default_schema,tls_mode,ca_file,read_timeout,write_timeout,created_at,updated_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
-                ON CONFLICT(id) DO UPDATE SET
-                  name=excluded.name, environment=excluded.environment,
-                  host=excluded.host, port=excluded.port,
-                  username=excluded.username, default_schema=excluded.default_schema,
-                  tls_mode=excluded.tls_mode, ca_file=excluded.ca_file,
-                  read_timeout=excluded.read_timeout, write_timeout=excluded.write_timeout,
-                  updated_at=excluded.updated_at
-            """, (profile.id, profile.name,
-                  normalize_profile_environment(profile.environment), profile.host, profile.port,
-                  profile.username, profile.default_schema, profile.tls_mode, profile.ca_file,
-                  profile.read_timeout, profile.write_timeout, now, now))
+            for profile in items:
+                self._db.execute("""
+                    INSERT INTO profiles
+                      (id,name,environment,host,port,username,default_schema,tls_mode,ca_file,read_timeout,write_timeout,created_at,updated_at)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    ON CONFLICT(id) DO UPDATE SET
+                      name=excluded.name, environment=excluded.environment,
+                      host=excluded.host, port=excluded.port,
+                      username=excluded.username, default_schema=excluded.default_schema,
+                      tls_mode=excluded.tls_mode, ca_file=excluded.ca_file,
+                      read_timeout=excluded.read_timeout, write_timeout=excluded.write_timeout,
+                      updated_at=excluded.updated_at
+                """, (profile.id, profile.name,
+                      normalize_profile_environment(profile.environment), profile.host, profile.port,
+                      profile.username, profile.default_schema, profile.tls_mode, profile.ca_file,
+                      profile.read_timeout, profile.write_timeout, now, now))
 
     def profiles(self) -> list[ConnectionProfile]:
         rows = self._db.execute("SELECT * FROM profiles ORDER BY name COLLATE NOCASE").fetchall()

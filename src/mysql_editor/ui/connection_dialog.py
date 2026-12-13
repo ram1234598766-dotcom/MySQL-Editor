@@ -8,6 +8,11 @@ from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QHBoxLayout,
     QLabel, QLineEdit, QMessageBox, QPushButton, QSpinBox, QVBoxLayout, QWidget,
 )
+from mysql_editor.connection_bundle import (
+    ProfileBundleError,
+    read_connection_profile_bundle,
+    write_connection_profile_bundle,
+)
 from mysql_editor.core import redact_secrets
 from mysql_editor.storage import (
     ConnectionProfile, CredentialStore, LocalRepository, MasterPasswordStore,
@@ -91,6 +96,27 @@ class ConnectionDialog(QDialog):
         profile_row.addWidget(self.duplicate_profile_button)
         profile_row.addWidget(self.delete_profile_button)
         root.addLayout(profile_row)
+
+        bundle_row = QHBoxLayout()
+        bundle_hint = QLabel("Share connection settings without sharing passwords.")
+        bundle_hint.setObjectName("mutedText")
+        bundle_hint.setWordWrap(True)
+        bundle_row.addWidget(bundle_hint, 1)
+        self.import_profiles_button = QPushButton("Import…")
+        self.import_profiles_button.setAccessibleName("Import MySQL connection profiles")
+        self.import_profiles_button.setToolTip(
+            "Import a validated profile bundle. Passwords and local certificate paths are not imported."
+        )
+        self.import_profiles_button.clicked.connect(self._import_profiles)
+        self.export_profiles_button = QPushButton("Export…")
+        self.export_profiles_button.setAccessibleName("Export MySQL connection profiles")
+        self.export_profiles_button.setToolTip(
+            "Export profile settings only. Passwords, Credential Manager identifiers and local CA paths are excluded."
+        )
+        self.export_profiles_button.clicked.connect(self._export_profiles)
+        bundle_row.addWidget(self.import_profiles_button)
+        bundle_row.addWidget(self.export_profiles_button)
+        root.addLayout(bundle_row)
 
         form = QFormLayout()
         form.setHorizontalSpacing(16)
@@ -339,6 +365,109 @@ class ConnectionDialog(QDialog):
         has_saved_profile = bool(self._profile_id)
         self.duplicate_profile_button.setEnabled(has_saved_profile)
         self.delete_profile_button.setEnabled(has_saved_profile)
+
+    def _export_profiles(self):
+        """Export saved profile metadata without credentials or workstation certificate paths."""
+        profiles = self.repository.profiles()
+        if not profiles:
+            QMessageBox.information(
+                self, "No saved profiles", "Save at least one connection profile before exporting."
+            )
+            return
+        path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Export MySQL connection profiles",
+            "mysql-editor-profiles.mysql-editor-profiles.json",
+            "MySQL Editor profiles (*.mysql-editor-profiles.json);;JSON files (*.json)",
+        )
+        if not path:
+            return
+        destination = Path(path)
+        if destination.suffix.casefold() != ".json":
+            destination = destination.with_name(destination.name + ".mysql-editor-profiles.json")
+        try:
+            write_connection_profile_bundle(destination, profiles)
+        except (OSError, ProfileBundleError, ValueError) as exc:
+            QMessageBox.warning(
+                self,
+                "Profiles not exported",
+                "The profile bundle could not be written. The selected destination was left intact.\n\n"
+                + redact_secrets(str(exc)),
+            )
+            return
+        self.status.setText(
+            f"Exported {len(profiles)} connection profile(s). No passwords or local CA paths were included."
+        )
+        QMessageBox.information(
+            self,
+            "Profiles exported",
+            f"Exported {len(profiles)} connection profile(s) to:\n{destination}\n\n"
+            "Database passwords and Windows Credential Manager entries remain on this PC. "
+            "Each recipient must enter their own password and configure any machine-specific CA path.",
+        )
+
+    def _import_profiles(self):
+        """Validate and explicitly confirm a complete profile bundle before atomic import."""
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Import MySQL connection profiles",
+            "",
+            "MySQL Editor profiles (*.mysql-editor-profiles.json);;JSON files (*.json)",
+        )
+        if not path:
+            return
+        existing = self.repository.profiles()
+        try:
+            imported = read_connection_profile_bundle(
+                path,
+                existing_names=[profile.name for profile in existing],
+            )
+        except (OSError, ProfileBundleError, ValueError) as exc:
+            QMessageBox.warning(
+                self,
+                "Profiles not imported",
+                "The connection bundle was rejected. No local profiles were changed.\n\n"
+                + redact_secrets(str(exc)),
+            )
+            return
+
+        summary = "\n".join(
+            f"• {profile.name} · {profile.environment} · {profile.host}:{profile.port} · {profile.tls_mode}"
+            for profile in imported
+        )
+        answer = QMessageBox.question(
+            self,
+            "Confirm profile import",
+            f"Import {len(imported)} connection profile(s)?\n\n{summary}\n\n"
+            "No saved profiles will be overwritten. Imported profiles receive new local IDs and "
+            "have no saved passwords. Certificate-authority file paths are not portable and must "
+            "be configured on this PC. Production profiles must retain identity-verified TLS.\n\n"
+            "Only import connection bundles from a trusted source.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            self.status.setText("Profile import cancelled. No local profiles were changed.")
+            return
+        try:
+            self.repository.save_profiles(imported)
+        except Exception as exc:
+            QMessageBox.warning(
+                self,
+                "Profiles not imported",
+                "The profile batch could not be saved. The local database transaction was rolled back.\n\n"
+                + redact_secrets(str(exc)),
+            )
+            return
+        self._reload_profiles(imported[0].id)
+        self.status.setText(
+            f"Imported {len(imported)} connection profile(s). Enter a database password before connecting."
+        )
+        QMessageBox.information(
+            self,
+            "Profiles imported",
+            f"Imported {len(imported)} profile(s). No credentials were imported or saved.",
+        )
 
     def _duplicate_profile(self):
         if not self._profile_id:
