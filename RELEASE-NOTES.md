@@ -7,6 +7,8 @@
 
 ## Unreleased
 
+- **Customizable SQL dashboard:** Added a dedicated workspace dashboard with live connection, schema, open-tab and fetched-row metrics; quick actions; open-tab switching; and starter SQL templates that open in a new tab without executing. Users can reorder or hide cards, choose a two-column or single-column layout, and switch between compact and comfortable spacing. Dashboard preferences are stored locally.
+
 - **Schema Explorer quick filter:** Search loaded database, table, and view metadata by name or object type with a case-insensitive local filter. Filtering performs no database queries; expand a schema to load its objects before searching them.
 
 - **Streaming XLSX export:** Export the complete fetched result to an Excel workbook using XlsxWriter constant-memory row writes and numbered worksheets for results too large for one sheet. Text is written literally rather than as formulas or automatic hyperlinks. Excel cell/workbook limits and atomic-write cleanup are enforced; a failed export preserves an existing destination. SQL NULL and empty text both appear blank in Excel, and integers with more than 15 digits are written as text to avoid Excel precision loss. Use JSON/NDJSON when distinguishing NULL from empty text is important.
