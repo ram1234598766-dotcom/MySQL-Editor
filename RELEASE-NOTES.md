@@ -7,7 +7,7 @@
 
 ## Unreleased
 
-- **Schema comparison and migration review:** Compare two visible schemas on the active server using metadata-only information_schema and SHOW CREATE reads. Object-level results identify source-only, destination-only, changed, type-changed, and identical definitions. A bounded review-only migration draft generates CREATE TABLE for source-only base tables; it does not generate DROP, ALTER, VIEW, or data-copy statements and never executes SQL automatically. Object and DDL-size limits prevent unbounded comparisons.
+- **Schema comparison and migration review:** Compare two visible schemas on the active server using bounded information_schema metadata and SHOW CREATE reads. Changed tables now show column, index, and foreign-key deltas with conservative risk labels for data-loss, nullability, uniqueness, and referential-integrity changes; no ALTER or DROP statements are generated. The review-only CREATE TABLE draft qualifies same-schema foreign-key references to the destination, orders parent tables before dependents, and withholds cyclic or otherwise unbuildable dependency chains. Views, data-copy operations, routines/triggers/events, grants, cross-server comparisons, and automatic execution remain out of scope.
 
 - **Local execution audit:** Record each attempted statement's position, environment, local risk label, outcome, elapsed time, fetched/affected row counts, and MySQL warning count. The newest 2,000 records are stored in SQLite without SQL text, parameters, result rows, credentials, or raw driver errors. A searchable viewer supports filtered CSV export and explicit clearing. This is local troubleshooting metadata, not tamper-proof or centralized audit logging.
 

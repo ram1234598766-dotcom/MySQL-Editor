@@ -2996,6 +2996,13 @@ def test_compare_schemas_reads_create_metadata_and_never_executes_migration():
                 schema = params[0]
                 self.description = [("TABLE_NAME",), ("TABLE_TYPE",)]
                 self.rows = object_rows[schema]
+            elif (
+                "FROM information_schema.COLUMNS" in query
+                or "FROM information_schema.STATISTICS" in query
+                or "FROM information_schema.KEY_COLUMN_USAGE" in query
+                or "FROM information_schema.REFERENTIAL_CONSTRAINTS" in query
+            ):
+                self.rows = []
             elif query.startswith("SHOW CREATE TABLE"):
                 if f"{q}source{q}." in query:
                     schema = "source"
@@ -3097,6 +3104,13 @@ def test_compare_schemas_rejects_empty_create_definition_as_incomplete_metadata(
                 self.rows = [("source",), ("target",)]
             elif "information_schema.TABLES" in query:
                 self.rows = [("missing_ddl", "BASE TABLE")] if params[0] == "source" else []
+            elif (
+                "FROM information_schema.COLUMNS" in query
+                or "FROM information_schema.STATISTICS" in query
+                or "FROM information_schema.KEY_COLUMN_USAGE" in query
+                or "FROM information_schema.REFERENTIAL_CONSTRAINTS" in query
+            ):
+                self.rows = []
             elif query.startswith("SHOW CREATE TABLE"):
                 self.description = [("Table",), ("Create Table",)]
                 self.row = ("missing_ddl", "")
@@ -3120,3 +3134,137 @@ def test_compare_schemas_rejects_empty_create_definition_as_incomplete_metadata(
     result = worker._compare_schemas("source", "target")
     assert result["ok"] is False
     assert "empty CREATE definition" in result["error"]
+
+
+def test_compare_schemas_reads_columns_indexes_and_fk_dependencies_for_ordered_draft():
+    worker = DatabaseWorker()
+    q = chr(96)
+    executed = []
+    source_tables = [("child", "BASE TABLE"), ("parent", "BASE TABLE")]
+
+    class Cursor:
+        def __init__(self):
+            self.description = []
+            self.rows = []
+            self.row = None
+
+        def execute(self, query, params=None):
+            executed.append((query, params))
+            self.rows = []
+            self.row = None
+            if "FROM information_schema.SCHEMATA" in query:
+                self.rows = [("source",), ("target",)]
+            elif "FROM information_schema.TABLES" in query:
+                self.description = [("TABLE_NAME",), ("TABLE_TYPE",)]
+                self.rows = source_tables if params[0] == "source" else []
+            elif "FROM information_schema.COLUMNS" in query:
+                self.description = [(name,) for name in (
+                    "TABLE_NAME", "COLUMN_NAME", "ORDINAL_POSITION", "COLUMN_TYPE",
+                    "IS_NULLABLE", "COLUMN_DEFAULT", "EXTRA", "CHARACTER_SET_NAME",
+                    "COLLATION_NAME", "COLUMN_COMMENT", "GENERATION_EXPRESSION",
+                )]
+                if params[0] == "source":
+                    self.rows = [
+                        ("parent", "id", 1, "int", "NO", None, "", None, None, "", ""),
+                        ("child", "parent_id", 1, "int", "YES", None, "", None, None, "", ""),
+                    ]
+            elif "FROM information_schema.STATISTICS" in query:
+                self.description = [(name,) for name in (
+                    "TABLE_NAME", "INDEX_NAME", "NON_UNIQUE", "SEQ_IN_INDEX",
+                    "COLUMN_NAME", "COLLATION", "SUB_PART", "INDEX_TYPE",
+                )]
+                if params[0] == "source":
+                    self.rows = [("parent", "PRIMARY", 0, 1, "id", "A", None, "BTREE")]
+            elif "FROM information_schema.KEY_COLUMN_USAGE" in query:
+                self.description = [(name,) for name in (
+                    "TABLE_NAME", "CONSTRAINT_NAME", "COLUMN_NAME", "ORDINAL_POSITION",
+                    "REFERENCED_TABLE_SCHEMA", "REFERENCED_TABLE_NAME", "REFERENCED_COLUMN_NAME",
+                )]
+                if params[0] == "source":
+                    self.rows = [("child", "fk_parent", "parent_id", 1, "source", "parent", "id")]
+            elif "FROM information_schema.REFERENTIAL_CONSTRAINTS" in query:
+                self.description = [(name,) for name in (
+                    "TABLE_NAME", "CONSTRAINT_NAME", "MATCH_OPTION", "UPDATE_RULE", "DELETE_RULE",
+                )]
+                if params[0] == "source":
+                    self.rows = [("child", "fk_parent", "NONE", "CASCADE", "RESTRICT")]
+            elif query.startswith("SHOW CREATE TABLE"):
+                self.description = [("Table",), ("Create Table",)]
+                table = "parent" if f".{q}parent{q}" in query else "child"
+                if table == "parent":
+                    definition = f"CREATE TABLE {q}parent{q} ({q}id{q} int NOT NULL) ENGINE=InnoDB"
+                else:
+                    definition = (
+                        f"CREATE TABLE {q}child{q} ({q}parent_id{q} int, "
+                        f"CONSTRAINT {q}fk_parent{q} FOREIGN KEY ({q}parent_id{q}) "
+                        f"REFERENCES {q}parent{q} ({q}id{q})) ENGINE=InnoDB"
+                    )
+                self.row = (table, definition)
+            else:
+                raise AssertionError(f"Unexpected comparison SQL: {query}")
+
+        def fetchall(self):
+            return list(self.rows)
+
+        def fetchone(self):
+            return self.row
+
+        def close(self):
+            pass
+
+    class Connection:
+        def cursor(self):
+            return Cursor()
+
+    worker._connection = Connection()
+    result = worker._compare_schemas("source", "target")
+
+    assert result["ok"] is True
+    assert result["generated_table_count"] == 2
+    assert result["dependency_order"] == ["parent", "child"]
+    assert f"REFERENCES {q}target{q}.{q}parent{q}" in result["migration_sql"]
+    assert any("information_schema.COLUMNS" in query for query, _params in executed)
+    assert any("information_schema.STATISTICS" in query for query, _params in executed)
+    assert any("information_schema.KEY_COLUMN_USAGE" in query for query, _params in executed)
+    assert all(
+        query.startswith("SELECT ") or query.startswith("SHOW CREATE ")
+        for query, _params in executed
+    )
+    assert result["read_only"] is True
+
+
+def test_compare_schemas_fails_closed_when_structural_metadata_is_unavailable():
+    worker = DatabaseWorker()
+    executed = []
+
+    class Cursor:
+        def __init__(self):
+            self.rows = []
+
+        def execute(self, query, params=None):
+            executed.append(query)
+            if "FROM information_schema.SCHEMATA" in query:
+                self.rows = [("source",), ("target",)]
+            elif "FROM information_schema.TABLES" in query:
+                self.rows = [("example", "BASE TABLE")] if params[0] == "source" else []
+            elif "FROM information_schema.COLUMNS" in query:
+                raise RuntimeError("column metadata access denied")
+            else:
+                raise AssertionError(f"Unexpected comparison query: {query}")
+
+        def fetchall(self):
+            return list(self.rows)
+
+        def close(self):
+            pass
+
+    class Connection:
+        def cursor(self):
+            return Cursor()
+
+    worker._connection = Connection()
+    result = worker._compare_schemas("source", "target")
+    assert result["ok"] is False
+    assert "columns" in result["error"].lower()
+    assert "access denied" in result["error"].lower()
+    assert not any(query.startswith("SHOW CREATE") for query in executed)

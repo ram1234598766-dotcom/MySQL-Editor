@@ -20,7 +20,10 @@ from PySide6.QtCore import QThread, Signal
 import xlsxwriter
 from mysql_editor.core import ScriptParseError, safe_identifier, sanitize_error_message, split_sql_statements
 from mysql_editor.schema_compare import (
+    MAX_SCHEMA_COMPARE_COLUMNS,
     MAX_SCHEMA_COMPARE_DDL_BYTES,
+    MAX_SCHEMA_COMPARE_FOREIGN_KEYS,
+    MAX_SCHEMA_COMPARE_INDEX_COLUMNS,
     MAX_SCHEMA_COMPARE_OBJECTS,
     compare_schema_object_maps,
     validate_schema_pair,
@@ -1663,7 +1666,7 @@ class DatabaseWorker(QThread):
         }
 
     def _compare_schemas(self, source_schema: str, target_schema: str) -> dict[str, Any]:
-        """Compare object definitions in two schemas on the active session, without writes."""
+        """Compare table/view definitions and bounded structural metadata without writes."""
         try:
             source_schema, target_schema = validate_schema_pair(source_schema, target_schema)
         except ValueError as exc:
@@ -1690,11 +1693,41 @@ class DatabaseWorker(QThread):
                 ),
             }
 
-        objects_by_schema: dict[str, dict[str, dict[str, str]]] = {
+        objects_by_schema: dict[str, dict[str, dict[str, Any]]] = {
             source_schema: {},
             target_schema: {},
         }
         total_ddl_bytes = 0
+        total_metadata_rows = 0
+
+        def read_metadata(
+            schema: str, query: str, limit: int, section: str
+        ) -> list[tuple[Any, ...]] | dict[str, Any]:
+            """Fetch a bounded information_schema result; incomplete metadata fails closed."""
+            metadata_cursor = self._connection.cursor()
+            try:
+                metadata_cursor.execute(query, (schema, limit + 1))
+                rows = metadata_cursor.fetchall()
+            except Exception as exc:
+                return {
+                    "ok": False,
+                    "error": (
+                        f"Unable to read {section} metadata for {safe_identifier(schema)}: "
+                        f"{safe_db_error(exc)}. The comparison was stopped."
+                    ),
+                }
+            finally:
+                metadata_cursor.close()
+            if len(rows) > limit:
+                return {
+                    "ok": False,
+                    "error": (
+                        f"Schema {schema!r} exceeds the {limit:,}-row {section} metadata limit. "
+                        "Narrow the schema scope before comparing."
+                    ),
+                }
+            return rows
+
         for schema in (source_schema, target_schema):
             list_cursor = self._connection.cursor()
             try:
@@ -1718,9 +1751,179 @@ class DatabaseWorker(QThread):
             for table_name_value, table_type_value in object_rows:
                 object_name = str(table_name_value or "")
                 object_type = str(table_type_value or "").upper()
-                if not object_name or object_type not in {"BASE TABLE", "VIEW"}:
+                if object_name and object_type in {"BASE TABLE", "VIEW"}:
+                    objects_by_schema[schema][object_name] = {
+                        "type": object_type,
+                        "definition": "",
+                    }
+
+            metadata_specs = (
+                (
+                    "columns",
+                    "SELECT TABLE_NAME, COLUMN_NAME, ORDINAL_POSITION, COLUMN_TYPE, "
+                    "IS_NULLABLE, COLUMN_DEFAULT, EXTRA, CHARACTER_SET_NAME, COLLATION_NAME, "
+                    "COLUMN_COMMENT, GENERATION_EXPRESSION "
+                    "FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = %s "
+                    "ORDER BY TABLE_NAME, ORDINAL_POSITION LIMIT %s",
+                    MAX_SCHEMA_COMPARE_COLUMNS,
+                ),
+                (
+                    "indexes",
+                    "SELECT TABLE_NAME, INDEX_NAME, NON_UNIQUE, SEQ_IN_INDEX, COLUMN_NAME, "
+                    "COLLATION, SUB_PART, INDEX_TYPE FROM information_schema.STATISTICS "
+                    "WHERE TABLE_SCHEMA = %s ORDER BY TABLE_NAME, INDEX_NAME, SEQ_IN_INDEX LIMIT %s",
+                    MAX_SCHEMA_COMPARE_INDEX_COLUMNS,
+                ),
+                (
+                    "foreign keys",
+                    "SELECT TABLE_NAME, CONSTRAINT_NAME, COLUMN_NAME, ORDINAL_POSITION, "
+                    "REFERENCED_TABLE_SCHEMA, REFERENCED_TABLE_NAME, REFERENCED_COLUMN_NAME "
+                    "FROM information_schema.KEY_COLUMN_USAGE "
+                    "WHERE CONSTRAINT_SCHEMA = %s AND REFERENCED_TABLE_NAME IS NOT NULL "
+                    "ORDER BY TABLE_NAME, CONSTRAINT_NAME, ORDINAL_POSITION LIMIT %s",
+                    MAX_SCHEMA_COMPARE_FOREIGN_KEYS,
+                ),
+                (
+                    "foreign key rules",
+                    "SELECT TABLE_NAME, CONSTRAINT_NAME, MATCH_OPTION, UPDATE_RULE, DELETE_RULE "
+                    "FROM information_schema.REFERENTIAL_CONSTRAINTS "
+                    "WHERE CONSTRAINT_SCHEMA = %s ORDER BY TABLE_NAME, CONSTRAINT_NAME LIMIT %s",
+                    MAX_SCHEMA_COMPARE_FOREIGN_KEYS,
+                ),
+            )
+            metadata: dict[str, list[tuple[Any, ...]]] = {}
+            for section, query, limit in metadata_specs:
+                rows_or_error = read_metadata(schema, query, limit, section)
+                if isinstance(rows_or_error, dict):
+                    return rows_or_error
+                metadata[section] = rows_or_error
+                total_metadata_rows += len(rows_or_error)
+            if total_metadata_rows > (
+                MAX_SCHEMA_COMPARE_COLUMNS
+                + MAX_SCHEMA_COMPARE_INDEX_COLUMNS
+                + (MAX_SCHEMA_COMPARE_FOREIGN_KEYS * 2)
+            ) * 2:
+                return {
+                    "ok": False,
+                    "error": "Combined schema metadata exceeded the bounded comparison budget.",
+                }
+
+            structures: dict[str, dict[str, Any]] = {}
+            for row in metadata["columns"]:
+                (
+                    table_name, column_name, position, column_type, nullable, default,
+                    extra, charset, collation, comment, generation_expression,
+                ) = row
+                table = str(table_name or "")
+                if table not in objects_by_schema[schema]:
                     continue
-                keyword = "VIEW" if object_type == "VIEW" else "TABLE"
+                structure = structures.setdefault(
+                    table, {"columns": [], "indexes_by_name": {}, "foreign_keys_by_name": {}}
+                )
+                structure["columns"].append({
+                    "name": str(column_name or ""),
+                    "position": int(position or 0),
+                    "column_type": str(column_type or ""),
+                    "nullable": str(nullable or ""),
+                    "default": None if default is None else str(default),
+                    "extra": str(extra or ""),
+                    "character_set": str(charset or ""),
+                    "collation": str(collation or ""),
+                    "comment": str(comment or ""),
+                    "generation_expression": str(generation_expression or ""),
+                })
+
+            for row in metadata["indexes"]:
+                (
+                    table_name, index_name, non_unique, sequence, column_name,
+                    collation, prefix_length, index_type,
+                ) = row
+                table = str(table_name or "")
+                if table not in objects_by_schema[schema]:
+                    continue
+                structure = structures.setdefault(
+                    table, {"columns": [], "indexes_by_name": {}, "foreign_keys_by_name": {}}
+                )
+                index_key = str(index_name or "")
+                index = structure["indexes_by_name"].setdefault(index_key, {
+                    "name": index_key,
+                    "unique": int(non_unique or 0) == 0,
+                    "index_type": str(index_type or ""),
+                    "columns": [],
+                })
+                index["columns"].append({
+                    "name": "" if column_name is None else str(column_name),
+                    "collation": "" if collation is None else str(collation),
+                    "prefix_length": None if prefix_length is None else int(prefix_length),
+                    "position": int(sequence or 0),
+                })
+
+            for row in metadata["foreign keys"]:
+                (
+                    table_name, constraint_name, column_name, ordinal_position,
+                    referenced_schema, referenced_table, referenced_column,
+                ) = row
+                table = str(table_name or "")
+                if table not in objects_by_schema[schema]:
+                    continue
+                structure = structures.setdefault(
+                    table, {"columns": [], "indexes_by_name": {}, "foreign_keys_by_name": {}}
+                )
+                constraint_key = str(constraint_name or "")
+                foreign_key = structure["foreign_keys_by_name"].setdefault(constraint_key, {
+                    "name": constraint_key,
+                    "columns": [],
+                    "referenced_schema": str(referenced_schema or ""),
+                    "referenced_table": str(referenced_table or ""),
+                    "referenced_columns": [],
+                })
+                foreign_key["columns"].append({
+                    "name": str(column_name or ""),
+                    "position": int(ordinal_position or 0),
+                })
+                foreign_key["referenced_columns"].append({
+                    "name": str(referenced_column or ""),
+                    "position": int(ordinal_position or 0),
+                })
+
+            for row in metadata["foreign key rules"]:
+                table_name, constraint_name, match_option, update_rule, delete_rule = row
+                table = str(table_name or "")
+                structure = structures.get(table)
+                foreign_key = (
+                    structure.get("foreign_keys_by_name", {}).get(str(constraint_name or ""))
+                    if structure is not None else None
+                )
+                if foreign_key is None:
+                    continue
+                foreign_key["match_option"] = str(match_option or "")
+                foreign_key["update_rule"] = str(update_rule or "")
+                foreign_key["delete_rule"] = str(delete_rule or "")
+
+            for table, structure in structures.items():
+                indexes = list(structure.pop("indexes_by_name").values())
+                foreign_keys = list(structure.pop("foreign_keys_by_name").values())
+                for index in indexes:
+                    index["columns"].sort(key=lambda item: item["position"])
+                    for column in index["columns"]:
+                        column.pop("position", None)
+                for foreign_key in foreign_keys:
+                    foreign_key["columns"].sort(key=lambda item: item["position"])
+                    foreign_key["referenced_columns"].sort(key=lambda item: item["position"])
+                    for column in foreign_key["columns"] + foreign_key["referenced_columns"]:
+                        column.pop("position", None)
+                structures[table]["indexes"] = sorted(indexes, key=lambda item: item["name"].casefold())
+                structures[table]["foreign_keys"] = sorted(
+                    foreign_keys, key=lambda item: item["name"].casefold()
+                )
+                structures[table]["columns"].sort(key=lambda item: item["position"])
+                objects_by_schema[schema][table]["structure"] = structures[table]
+
+            for object_name, object_info in objects_by_schema[schema].items():
+                object_type = str(object_info.get("type") or "").upper()
+                if object_type != "BASE TABLE":
+                    continue
+                keyword = "TABLE"
                 ddl_cursor = self._connection.cursor()
                 try:
                     ddl_cursor.execute(
@@ -1769,9 +1972,7 @@ class DatabaseWorker(QThread):
                 if size > MAX_SCHEMA_COMPARE_DDL_BYTES:
                     return {
                         "ok": False,
-                        "error": (
-                            f"The DDL for {object_name!r} exceeds the comparison size limit."
-                        ),
+                        "error": f"The DDL for {object_name!r} exceeds the comparison size limit.",
                     }
                 total_ddl_bytes += size
                 if total_ddl_bytes > MAX_SCHEMA_COMPARE_DDL_BYTES:
@@ -1782,10 +1983,51 @@ class DatabaseWorker(QThread):
                             "Narrow the schema scope before retrying."
                         ),
                     }
-                objects_by_schema[schema][object_name] = {
-                    "type": object_type,
-                    "definition": definition,
-                }
+                object_info["definition"] = definition
+
+            # Views need their own SHOW CREATE statement and remain non-generatable.
+            for object_name, object_info in objects_by_schema[schema].items():
+                if str(object_info.get("type") or "").upper() != "VIEW":
+                    continue
+                ddl_cursor = self._connection.cursor()
+                try:
+                    ddl_cursor.execute(
+                        f"SHOW CREATE VIEW {safe_identifier(schema)}.{safe_identifier(object_name)}"
+                    )
+                    description = list(ddl_cursor.description or [])
+                    row = ddl_cursor.fetchone()
+                finally:
+                    ddl_cursor.close()
+                if not row:
+                    return {
+                        "ok": False,
+                        "error": f"MySQL did not return a CREATE VIEW definition for {safe_identifier(schema)}.{safe_identifier(object_name)}.",
+                    }
+                ddl_index = next(
+                    (
+                        index for index, field in enumerate(description)
+                        if str(field[0]).casefold().startswith("create ")
+                    ),
+                    1 if len(row) > 1 else None,
+                )
+                if ddl_index is None or ddl_index >= len(row):
+                    return {
+                        "ok": False,
+                        "error": f"MySQL returned an unexpected SHOW CREATE VIEW response for {safe_identifier(schema)}.{safe_identifier(object_name)}.",
+                    }
+                definition = str(row[ddl_index] or "")
+                if not definition.strip():
+                    return {
+                        "ok": False,
+                        "error": f"MySQL returned an empty CREATE VIEW definition for {safe_identifier(schema)}.{safe_identifier(object_name)}.",
+                    }
+                total_ddl_bytes += len(definition.encode("utf-8"))
+                if total_ddl_bytes > MAX_SCHEMA_COMPARE_DDL_BYTES:
+                    return {
+                        "ok": False,
+                        "error": "The combined schema definitions exceed the 8 MiB comparison limit.",
+                    }
+                object_info["definition"] = definition
 
         try:
             comparison = compare_schema_object_maps(
@@ -1797,6 +2039,7 @@ class DatabaseWorker(QThread):
         except ValueError as exc:
             return {"ok": False, "error": str(exc)}
         comparison["ddl_bytes_read"] = total_ddl_bytes
+        comparison["metadata_rows_read"] = total_metadata_rows
         comparison["read_only"] = True
         return comparison
 

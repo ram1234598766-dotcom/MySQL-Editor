@@ -966,3 +966,13 @@ The result dialog provides per-object definition diffs and a review-only SQL dra
 Regression tests cover identifier validation/quoting, definition normalization, source/destination object classifications, conservative migration generation, connection-worker read-only query behavior, same-schema rejection, and object limits. Full CI and physical Windows validation remain release gates.
 
 **Known scope:** same active MySQL server only; table/view definitions only. The tool does not currently generate column/index ALTER plans, compare routines/triggers/events/grants, infer foreign-key dependency order, migrate table data, or enforce deployment approval. Review generated SQL and deploy using the organization's existing change-management process.
+
+
+
+### Structural schema review and dependency-aware migration drafts — 13 December 2026
+
+**Implementation on branch `feat/customizable-dashboard`:** the same-server, metadata-only schema comparison now reads bounded column definitions, index component metadata, and foreign-key mappings in addition to SHOW CREATE TABLE/VIEW. Object results include field-level added/removed/changed column, index, and foreign-key groups where both table structures are available. A conservative review label highlights potentially destructive column removals, NOT NULL additions without defaults, type/nullability changes, uniqueness/index changes, and referential-integrity changes. Risk labels are advisory and do not generate executable ALTER statements.
+
+For source-only base tables, the review-only CREATE draft now rewrites same-schema foreign-key references to the destination schema and sorts the draft parent-before-child. If a foreign-key cycle or a failed definition prevents a dependable order, affected table statements and their dependents are withheld and explained. Metadata row limits are enforced separately for columns, index components, and foreign-key components; metadata query failures stop the comparison rather than pretending the structure is identical.
+
+**Still outside scope:** cross-server comparison, data migration, ALTER/DROP generation, view deployment, routines/triggers/events, grants, semantic conversion analysis, lock-time estimation, rollback SQL, and organization approval. MySQL DDL may implicitly commit; the draft has no automatic rollback guarantee. Review server version compatibility, external references, data shape, permissions, execution plan, backup/restore strategy, and organizational change approval before deployment. Full CI and physical Windows acceptance remain release gates.

@@ -32,6 +32,15 @@ _STATUS_LABELS = {
     "same": "Identical",
 }
 
+_RISK_LABELS = {
+    "none": "No structural delta",
+    "low": "Low",
+    "medium": "Medium",
+    "high": "High",
+    "critical": "Critical",
+    "unknown": "Review required",
+}
+
 
 class SchemaCompareSelectionDialog(QDialog):
     """Choose two schemas visible to the current MySQL account."""
@@ -138,6 +147,21 @@ class SchemaComparisonResultsDialog(QDialog):
         summary.setObjectName("mutedText")
         root.addWidget(summary)
 
+        risk_counts = self.result.get("risk_counts") or {}
+        risk_summary = QLabel(
+            "Structural review: "
+            f"{int(risk_counts.get('critical', 0)):,} critical  ·  "
+            f"{int(risk_counts.get('high', 0)):,} high  ·  "
+            f"{int(risk_counts.get('medium', 0)):,} medium  ·  "
+            f"{int(risk_counts.get('low', 0)):,} low  ·  "
+            f"{int(risk_counts.get('unknown', 0)):,} require manual review.  "
+            f"CREATE draft: {int(self.result.get('generated_table_count', 0)):,} table(s); "
+            f"withheld: {int(self.result.get('withheld_table_count', 0)):,}."
+        )
+        risk_summary.setObjectName("mutedText")
+        risk_summary.setTextFormat(Qt.TextFormat.PlainText)
+        root.addWidget(risk_summary)
+
         disclaimer = QLabel(
             "Read-only comparison. No SQL is executed. The generated draft creates only "
             "source-only base tables; it never drops destination objects or auto-generates "
@@ -150,8 +174,10 @@ class SchemaComparisonResultsDialog(QDialog):
 
         self.table = QTableWidget(self)
         self.table.setObjectName("schemaComparisonObjects")
-        self.table.setColumnCount(4)
-        self.table.setHorizontalHeaderLabels(["Object", "Source type", "Destination type", "Comparison"])
+        self.table.setColumnCount(5)
+        self.table.setHorizontalHeaderLabels([
+            "Object", "Source type", "Destination type", "Comparison", "Migration risk",
+        ])
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
@@ -160,7 +186,9 @@ class SchemaComparisonResultsDialog(QDialog):
         self.table.setColumnWidth(0, 320)
         self.table.setColumnWidth(1, 140)
         self.table.setColumnWidth(2, 160)
-        self.table.setMaximumHeight(250)
+        self.table.setColumnWidth(3, 160)
+        self.table.setColumnWidth(4, 150)
+        self.table.setMaximumHeight(270)
         objects = self.result.get("objects") or []
         self.table.setRowCount(len(objects))
         for row, item in enumerate(objects):
@@ -169,6 +197,10 @@ class SchemaComparisonResultsDialog(QDialog):
                 item.get("source_type", "") or "—",
                 item.get("target_type", "") or "—",
                 _STATUS_LABELS.get(item.get("status"), str(item.get("status", "Unknown"))),
+                _RISK_LABELS.get(
+                    item.get("risk_level"),
+                    str(item.get("risk_level", "Review required")),
+                ),
             )
             for column, value in enumerate(values):
                 cell = QTableWidgetItem(str(value))
@@ -189,8 +221,9 @@ class SchemaComparisonResultsDialog(QDialog):
         migration_layout = QVBoxLayout(migration_page)
         migration_note = QLabel(
             "Review-only CREATE TABLE draft. Only base tables missing from the destination "
-            "are included. Foreign-key dependency order and all environment-specific options "
-            "must be reviewed by an operator before execution."
+            "are included in parent-before-child foreign-key order where metadata permits. "
+            "Cyclic or unbuildable dependency chains are withheld. Review engine/options, "
+            "external references, and environment-specific settings before execution."
         )
         migration_note.setWordWrap(True)
         migration_note.setObjectName("mutedText")
@@ -249,7 +282,34 @@ class SchemaComparisonResultsDialog(QDialog):
         detail = str(item.get("detail") or "")
         diff_text = str(item.get("diff") or "")
         migration_sql = str(item.get("migration_sql") or "")
-        parts = [detail]
+        risk_level = _RISK_LABELS.get(
+            item.get("risk_level"), str(item.get("risk_level", "Review required"))
+        )
+        parts = [detail, "", f"Migration review risk: {risk_level}"]
+        for reason in item.get("risk_reasons") or []:
+            parts.append(f"  • {reason}")
+        structure_diff = item.get("structure_diff") or {}
+        for key, label in (
+            ("columns", "Columns"),
+            ("indexes", "Indexes"),
+            ("foreign_keys", "Foreign keys"),
+        ):
+            changes = structure_diff.get(key) or {}
+            if not any(changes.get(group) for group in ("added", "removed", "changed")):
+                continue
+            parts.extend(["", f"{label}"])
+            for group, verb in (("added", "Added"), ("removed", "Removed")):
+                names = [str(value.get("name") or "(unnamed)") for value in changes.get(group, [])]
+                if names:
+                    parts.append(f"{verb}: " + ", ".join(names[:30]))
+            for value in changes.get("changed", [])[:30]:
+                before = value.get("source") or {}
+                after = value.get("target") or {}
+                for field in value.get("fields", []):
+                    parts.append(
+                        f"Changed {value.get('name')} — {field}: "
+                        f"{before.get(field)!s} → {after.get(field)!s}"
+                    )
         if diff_text:
             parts.extend(["", diff_text])
         if migration_sql:

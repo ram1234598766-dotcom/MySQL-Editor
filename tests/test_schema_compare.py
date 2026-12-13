@@ -2,7 +2,9 @@ import pytest
 
 from mysql_editor.schema_compare import (
     MAX_SCHEMA_COMPARE_OBJECTS,
+    assess_structure_risk,
     compare_schema_object_maps,
+    compare_table_structure,
     normalize_create_definition,
     rewrite_create_table_target,
     validate_schema_pair,
@@ -134,3 +136,206 @@ def test_schema_comparison_rejects_oversized_object_maps():
     }
     with pytest.raises(ValueError, match="limited"):
         compare_schema_object_maps("source", "target", too_many, {})
+
+
+def test_table_structure_diff_reports_columns_indexes_and_foreign_keys():
+    source = {
+        "columns": [
+            {"name": "id", "column_type": "int", "nullable": "NO", "default": None},
+            {"name": "legacy_code", "column_type": "varchar(10)", "nullable": "YES", "default": None},
+            {"name": "required_note", "column_type": "varchar(40)", "nullable": "NO", "default": None},
+        ],
+        "indexes": [
+            {"name": "PRIMARY", "unique": True, "index_type": "BTREE", "columns": [{"name": "id"}]},
+            {"name": "idx_note", "unique": False, "index_type": "BTREE", "columns": [{"name": "required_note"}]},
+        ],
+        "foreign_keys": [
+            {
+                "name": "fk_owner",
+                "columns": [{"name": "owner_id"}],
+                "referenced_schema": "source",
+                "referenced_table": "owners",
+                "referenced_columns": [{"name": "id"}],
+            }
+        ],
+    }
+    target = {
+        "columns": [
+            {"name": "id", "column_type": "bigint", "nullable": "NO", "default": None},
+            {"name": "kept", "column_type": "varchar(10)", "nullable": "YES", "default": None},
+        ],
+        "indexes": [
+            {"name": "PRIMARY", "unique": True, "index_type": "BTREE", "columns": [{"name": "id"}]},
+        ],
+        "foreign_keys": [],
+    }
+
+    diff = compare_table_structure(source, target)
+    assert {item["name"] for item in diff["columns"]["added"]} == {"legacy_code", "required_note"}
+    assert [item["name"] for item in diff["columns"]["removed"]] == ["kept"]
+    assert diff["columns"]["changed"][0]["fields"] == ["column_type"]
+    assert [item["name"] for item in diff["indexes"]["added"]] == ["idx_note"]
+    assert [item["name"] for item in diff["foreign_keys"]["added"]] == ["fk_owner"]
+
+    risk = assess_structure_risk(diff)
+    assert risk["level"] == "critical"
+    assert any("destroy stored data" in reason for reason in risk["reasons"])
+
+
+def test_table_structure_risk_flags_not_null_additions_and_constraint_changes():
+    diff = {
+        "columns": {
+            "added": [{"name": "required", "nullable": "NO", "default": None, "extra": ""}],
+            "removed": [],
+            "changed": [],
+        },
+        "indexes": {
+            "added": [{"name": "uq_email", "unique": True}],
+            "removed": [],
+            "changed": [],
+        },
+        "foreign_keys": {
+            "added": [{"name": "fk_parent"}],
+            "removed": [],
+            "changed": [],
+        },
+    }
+    risk = assess_structure_risk(diff)
+    assert risk["level"] == "high"
+    assert any("NOT NULL" in reason for reason in risk["reasons"])
+    assert any("foreign key" in reason for reason in risk["reasons"])
+
+
+def test_schema_migration_qualifies_local_foreign_keys_and_orders_parents_first():
+    q = chr(96)
+    source = {
+        "child": {
+            "type": "BASE TABLE",
+            "definition": (
+                f"CREATE TABLE {q}child{q} ({q}parent_id{q} int, "
+                f"CONSTRAINT {q}fk_parent{q} FOREIGN KEY ({q}parent_id{q}) "
+                f"REFERENCES {q}parent{q} ({q}id{q})) ENGINE=InnoDB"
+            ),
+            "structure": {
+                "foreign_keys": [{
+                    "name": "fk_parent",
+                    "columns": [{"name": "parent_id"}],
+                    "referenced_schema": "source",
+                    "referenced_table": "parent",
+                    "referenced_columns": [{"name": "id"}],
+                }]
+            },
+        },
+        "parent": {
+            "type": "BASE TABLE",
+            "definition": f"CREATE TABLE {q}parent{q} ({q}id{q} int PRIMARY KEY) ENGINE=InnoDB",
+            "structure": {"foreign_keys": []},
+        },
+    }
+
+    result = compare_schema_object_maps("source", "target", source, {})
+    assert result["dependency_order"] == ["parent", "child"]
+    assert result["generated_table_count"] == 2
+    assert result["migration_sql"].index("CREATE TABLE " + q + "target" + q + "." + q + "parent" + q) < result[
+        "migration_sql"
+    ].index("CREATE TABLE " + q + "target" + q + "." + q + "child" + q)
+    assert f"REFERENCES {q}target{q}.{q}parent{q}" in result["migration_sql"]
+
+
+def test_schema_migration_withholds_cyclic_foreign_key_dependencies():
+    q = chr(96)
+    source = {
+        "alpha": {
+            "type": "BASE TABLE",
+            "definition": f"CREATE TABLE {q}alpha{q} (id int)",
+            "structure": {"foreign_keys": [{
+                "name": "fk_beta", "referenced_schema": "source", "referenced_table": "beta"
+            }]},
+        },
+        "beta": {
+            "type": "BASE TABLE",
+            "definition": f"CREATE TABLE {q}beta{q} (id int)",
+            "structure": {"foreign_keys": [{
+                "name": "fk_alpha", "referenced_schema": "source", "referenced_table": "alpha"
+            }]},
+        },
+    }
+    result = compare_schema_object_maps("source", "target", source, {})
+    assert result["generated_table_count"] == 0
+    assert result["withheld_table_count"] == 2
+    assert result["migration_sql"] == ""
+    assert any("cycle" in note.lower() for note in result["migration_notes"])
+
+
+def test_foreign_key_rule_changes_are_explicit_in_structural_diff():
+    source = {
+        "columns": [],
+        "indexes": [],
+        "foreign_keys": [{
+            "name": "fk_owner",
+            "columns": [{"name": "owner_id"}],
+            "referenced_schema": "source",
+            "referenced_table": "owners",
+            "referenced_columns": [{"name": "id"}],
+            "match_option": "NONE",
+            "update_rule": "CASCADE",
+            "delete_rule": "RESTRICT",
+        }],
+    }
+    target = {
+        "columns": [],
+        "indexes": [],
+        "foreign_keys": [{
+            "name": "fk_owner",
+            "columns": [{"name": "owner_id"}],
+            "referenced_schema": "target",
+            "referenced_table": "owners",
+            "referenced_columns": [{"name": "id"}],
+            "match_option": "NONE",
+            "update_rule": "RESTRICT",
+            "delete_rule": "RESTRICT",
+        }],
+    }
+    diff = compare_table_structure(source, target)
+    assert diff["foreign_keys"]["changed"][0]["fields"] == ["update_rule"]
+
+
+def test_create_table_rewrite_qualifies_only_real_reference_clauses():
+    q = chr(96)
+    definition = (
+        f"CREATE TABLE {q}child{q} ("
+        f"{q}note{q} varchar(100) DEFAULT 'REFERENCES {q}parent{q}', "
+        f"{q}parent_id{q} int, "
+        f"CONSTRAINT {q}fk_parent{q} FOREIGN KEY ({q}parent_id{q}) "
+        f"REFERENCES {q}parent{q} ({q}id{q}), "
+        f"{q}description{q} varchar(100) COMMENT 'references {q}parent{q}') "
+        + "/* REFERENCES " + q + "comment_only" + q + " */"
+    )
+    output = rewrite_create_table_target(
+        definition,
+        "target",
+        "child",
+        source_schema="source",
+        referenced_schemas={"parent": "target"},
+    )
+    assert f"DEFAULT 'REFERENCES {q}parent{q}'" in output
+    assert f"REFERENCES {q}target{q}.{q}parent{q} ({q}id{q})" in output
+    assert "references " + q + "parent" + q in output
+    assert "comment_only" in output
+
+
+def test_create_table_rewrite_preserves_cross_schema_foreign_key_target():
+    q = chr(96)
+    definition = (
+        f"CREATE TABLE {q}child{q} ({q}external_id{q} int, "
+        f"CONSTRAINT {q}fk_external{q} FOREIGN KEY ({q}external_id{q}) "
+        f"REFERENCES {q}external_parent{q} ({q}id{q}))"
+    )
+    output = rewrite_create_table_target(
+        definition,
+        "target",
+        "child",
+        source_schema="source",
+        referenced_schemas={"external_parent": "shared"},
+    )
+    assert f"REFERENCES {q}shared{q}.{q}external_parent{q}" in output
