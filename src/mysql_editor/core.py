@@ -320,6 +320,14 @@ _TOP_LEVEL_COMMANDS = frozenset({
     "PREPARE", "EXECUTE", "RESTART",
 })
 
+# Commands that are known to be read-only or limited to the current client/session.
+# Everything else falls back to a high-impact advisory instead of being silently treated
+# as harmless when the parser does not understand a MySQL extension or future syntax.
+_LOW_RISK_COMMANDS = frozenset({
+    "SELECT", "SHOW", "DESCRIBE", "DESC", "EXPLAIN", "USE", "VALUES", "TABLE",
+    "BEGIN", "START", "COMMIT", "ROLLBACK", "SAVEPOINT", "RELEASE", "SET", "HELP",
+})
+
 
 def _main_statement_command(masked_sql: str) -> tuple[str, int]:
     tokens = list(re.finditer(r"[A-Za-z_][A-Za-z0-9_$]*|[()]", masked_sql))
@@ -464,7 +472,13 @@ def _classify_statement_core_heuristic(sql: str) -> tuple[str, str]:
         "INSERT", "UPDATE", "DELETE", "REPLACE", "LOAD", "CALL", "CREATE",
     }:
         return "medium", f"{command} may change data or database objects."
-    return "low", "No high-impact pattern was detected by the local advisory check."
+    if command in _LOW_RISK_COMMANDS:
+        return "low", "Recognized read-only or session-scoped SQL command."
+
+    return "high", (
+        f"Unrecognized or unsupported SQL command '{command}' requires explicit review. "
+        "The local advisory cannot safely determine its effects."
+    )
 
 
 def _classify_parsed_mutation(sql: str) -> tuple[str, str] | None:
