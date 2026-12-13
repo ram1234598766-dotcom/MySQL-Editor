@@ -935,3 +935,17 @@ Production and Unclassified profiles receive an additional pre-submit confirmati
 A new [TEAM-OPERATIONS.md](TEAM-OPERATIONS.md) guide documents recommended least-privilege deployment, environment profile review, strict TLS, workstation data handling, adoption checks, and current organization-level capability gaps. Regression tests cover schema migration, normalization, profile editing, query-tab environment identity, production write confirmation, cancellation, and low-risk statement behavior.
 
 **Release gate:** run the full supported Python matrix, MySQL 8.4 integration suite, dependency audit, and Windows packaging/install/uninstall/startup workflow on the latest branch head. Production/Unclassified confirmation remains a local user-interface safeguard—not a substitute for server-side policy or a centralized approval/audit system. Physical Windows visual QA and company-specific environment validation remain outstanding until performed.
+
+
+### Connection and SQL safety hardening follow-up — 13 December 2026
+
+**Implementation on branch `feat/customizable-dashboard`:**
+
+- The database worker now independently validates non-empty host/user inputs, the TCP port range, finite read/write timeouts, and the supported TLS policy before invoking MySQL Connector/Python. Unsupported policy values are rejected rather than falling through to Automatic TLS.
+- When a CA path is supplied in strict server-identity mode, the worker verifies that it points to an existing file before passing it to the driver.
+- Production-labelled profiles must use certificate and hostname verification. The connection dialog and database worker enforce the requirement independently, so the policy is not limited to one button path. A supplied private CA path is validated; with no explicit CA path, the driver can use its configured trust roots.
+- The SQL risk advisory now flags selected server-control and maintenance operations, including global/persistent setting changes, replica start/stop, locks, plugin changes, server administration, and table maintenance, in addition to existing destructive DDL and data mutations.
+- Production/Staging/Development/Unclassified badge colors are derived from shared theme tokens; the environment remains conveyed in text so color is not the sole signal.
+- Added regression coverage for invalid TLS policy, missing CA files, bad ports/timeouts, Production strict-TLS enforcement, administrative SQL classification, and visible environment state.
+
+**Limitations:** TLS enforcement is local to this client. It does not configure server certificates, network policy, MySQL grants, account roles, or external approval workflows. The SQL classifier is heuristic and remains incomplete. Full Python/MySQL CI, dependency audit, Windows Qt/packaging checks, and physical Windows TLS verification remain release gates.
