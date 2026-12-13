@@ -5,8 +5,9 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QEvent, Qt
+from PySide6.QtCore import QEvent, QPoint, Qt
 from PySide6.QtGui import QKeyEvent, QTextCursor
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from mysql_editor.core import ScriptParseError
@@ -1531,6 +1532,150 @@ def test_editor_keyboard_help_documents_line_and_statement_navigation():
         description = editor.accessibleDescription()
         assert "Ctrl+G" in description
         assert "F6/Shift+F6" in description
+    finally:
+        editor.deleteLater()
+        _APP.processEvents()
+
+def test_bookmarks_toggle_per_line_and_do_not_modify_sql_text():
+    editor = SqlEditor()
+    source = "SELECT 1\\nFROM orders\\nWHERE id = 1"
+    try:
+        editor.setPlainText(source)
+        editor.document().setModified(False)
+
+        assert editor.toggle_bookmark(1)
+        assert editor.bookmarked_line_numbers() == (2,)
+        assert not editor.document().isModified()
+        assert editor.toPlainText() == source
+
+        # A second toggle on the same line removes the marker.
+        assert not editor.toggle_bookmark(1)
+        assert editor.bookmarked_line_numbers() == ()
+        assert not editor.document().isModified()
+    finally:
+        editor.deleteLater()
+        _APP.processEvents()
+
+
+def test_bookmark_navigation_moves_in_order_and_does_not_wrap():
+    editor = SqlEditor()
+    editor.setPlainText("A\\nB\\nC\\nD\\nE")
+    try:
+        assert editor.toggle_bookmark(1)
+        assert editor.toggle_bookmark(3)
+
+        cursor = editor.textCursor()
+        cursor.setPosition(0)
+        editor.setTextCursor(cursor)
+
+        assert editor.navigate_bookmark(1)
+        assert editor.textCursor().blockNumber() == 1
+        assert editor.navigate_bookmark(1)
+        assert editor.textCursor().blockNumber() == 3
+        assert not editor.navigate_bookmark(1)
+
+        assert editor.navigate_bookmark(-1)
+        assert editor.textCursor().blockNumber() == 1
+        assert not editor.navigate_bookmark(-1)
+        assert not editor.navigate_bookmark(0)
+    finally:
+        editor.deleteLater()
+        _APP.processEvents()
+
+
+def test_bookmarks_follow_qtextcursor_positions_when_lines_are_inserted_before_them():
+    editor = SqlEditor()
+    editor.setPlainText("SELECT 1\\nFROM orders\\nWHERE id = 1")
+    try:
+        assert editor.toggle_bookmark(1)
+        block = editor.document().findBlockByNumber(1)
+        insert = QTextCursor(block)
+        insert.insertText("/* context */\\n")
+        assert editor.bookmarked_line_numbers() == (3,)
+        assert editor.document().isModified()
+    finally:
+        editor.deleteLater()
+        _APP.processEvents()
+
+
+def test_bookmarks_are_independent_between_sql_editor_tabs():
+    first = SqlEditor()
+    second = SqlEditor()
+    try:
+        first.setPlainText("SELECT 1\\nFROM t")
+        second.setPlainText("SELECT 2\\nFROM u")
+
+        assert first.toggle_bookmark(1)
+        assert first.bookmarked_line_numbers() == (2,)
+        assert second.bookmarked_line_numbers() == ()
+        assert second.toggle_bookmark(0)
+        assert second.bookmarked_line_numbers() == (1,)
+        assert first.bookmarked_line_numbers() == (2,)
+    finally:
+        first.deleteLater()
+        second.deleteLater()
+        _APP.processEvents()
+
+
+def test_ctrl_f2_f2_and_shift_f2_manage_bookmarks():
+    editor = SqlEditor()
+    editor.setPlainText("A\\nB\\nC")
+    try:
+        cursor = editor.textCursor()
+        cursor.setPosition(0)
+        editor.setTextCursor(cursor)
+
+        _send_key(editor, Qt.Key.Key_F2, Qt.KeyboardModifier.ControlModifier)
+        assert editor.bookmarked_line_numbers() == (1,)
+
+        cursor = editor.textCursor()
+        cursor.setPosition(2)
+        editor.setTextCursor(cursor)
+        _send_key(editor, Qt.Key.Key_F2, Qt.KeyboardModifier.ControlModifier)
+        assert editor.bookmarked_line_numbers() == (1, 2)
+
+        cursor = editor.textCursor()
+        cursor.setPosition(0)
+        editor.setTextCursor(cursor)
+        _send_key(editor, Qt.Key.Key_F2)
+        assert editor.textCursor().blockNumber() == 1
+
+        _send_key(editor, Qt.Key.Key_F2, Qt.KeyboardModifier.ShiftModifier)
+        assert editor.textCursor().blockNumber() == 0
+    finally:
+        editor.deleteLater()
+        _APP.processEvents()
+
+
+def test_clicking_line_number_gutter_toggles_that_lines_bookmark():
+    editor = SqlEditor()
+    editor.setPlainText("SELECT 1\\nFROM orders\\nWHERE id = 1")
+    try:
+        editor.resize(800, 420)
+        editor.show()
+        _APP.processEvents()
+
+        block = editor.document().findBlockByNumber(1)
+        y = int(editor.blockBoundingGeometry(block).translated(editor.contentOffset()).center().y())
+        QTest.mouseClick(
+            editor.line_number_area,
+            Qt.MouseButton.LeftButton,
+            pos=QPoint(5, y),
+        )
+        assert editor.bookmarked_line_numbers() == (2,)
+    finally:
+        editor.close()
+        editor.deleteLater()
+        _APP.processEvents()
+
+
+def test_editor_keyboard_help_documents_bookmark_controls():
+    editor = SqlEditor()
+    try:
+        description = editor.accessibleDescription()
+        assert "Ctrl+F2" in description
+        assert "F2" in description
+        assert "Shift+F2" in description
     finally:
         editor.deleteLater()
         _APP.processEvents()
