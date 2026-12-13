@@ -3958,6 +3958,7 @@ class MainWindow(QMainWindow):
         if action == "query":
             if "transaction_open" in result:
                 self._transaction_open = bool(result["transaction_open"])
+            self._last_duration = max(0, int(result.get("duration_ms", 0) or 0))
             outcome = classify_query_outcome(result, self._cancellation_requested)
             self._query_running = False
             self._cancellation_requested = False
@@ -3973,6 +3974,8 @@ class MainWindow(QMainWindow):
                 )
                 self.refresh_history()
             self._flush_deferred_export_notifications()
+            self._refresh_dashboard()
+            QTimer.singleShot(350, self._request_dashboard_metrics)
             return
         if action in {"query", "table_preview"}:
             # A fresh result set replaces the previous result list. Release any
