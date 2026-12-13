@@ -939,6 +939,7 @@ class MainWindow(QMainWindow):
         self._action(edit_menu, "Find…", "Ctrl+F", self.find_text)
         self._action(edit_menu, "Replace…", "Ctrl+H", self.replace_text)
         self._action(edit_menu, "Go to Line / Column…", "Ctrl+G", self.go_to_line_column)
+        self._action(edit_menu, "Select current SQL statement", "Ctrl+Shift+Space", self.select_current_sql_statement)
         edit_menu.addSeparator()
         self._action(edit_menu, "Indent selected lines", "", lambda: self._run_editor_command("indent_selected_lines"))
         self._action(edit_menu, "Outdent selected lines", "", lambda: self._run_editor_command("outdent_selected_lines"))
@@ -1561,6 +1562,31 @@ class MainWindow(QMainWindow):
         editor.setFocus(Qt.FocusReason.ShortcutFocusReason)
         self._update_editor_position(editor)
         self.status.setText(f"Moved to line {actual[0]:,}, column {actual[1]:,}.")
+
+    def select_current_sql_statement(self) -> bool:
+        """Select the parser-defined statement at the active caret without running it."""
+        editor = self._current_editor()
+        if editor is None:
+            self.status.setText("No SQL editor is active.")
+            return False
+
+        try:
+            selected = editor.select_current_statement()
+        except ValueError as exc:
+            detail = sanitize_error_message(
+                str(exc),
+                fallback="The script contains an invalid DELIMITER directive.",
+            )
+            self.status.setText(f"Cannot select the current SQL statement. {detail}")
+            return False
+
+        if not selected:
+            self.status.setText("No SQL statement is associated with the current cursor position.")
+            return False
+
+        self._update_editor_position(editor)
+        self.status.setText("Selected the current SQL statement. It has not been executed.")
+        return True
 
     def navigate_sql_statement(self, direction: int) -> bool:
         """Move the active SQL editor to the adjacent parser-defined statement."""
