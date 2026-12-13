@@ -1004,3 +1004,38 @@ def test_dashboard_customization_is_restored_from_local_settings(tmp_path, monke
         window.close()
         repository.close()
         _APP.processEvents()
+
+
+
+def test_dashboard_actions_reuse_editor_and_history_workflows(tmp_path, monkeypatch):
+    settings = SettingsStub()
+    monkeypatch.setattr("mysql_editor.ui.main_window.QSettings", lambda: settings)
+    repository = LocalRepository(tmp_path / "dashboard-actions.sqlite3")
+    worker = StubWorker()
+    window = MainWindow(
+        worker,
+        repository,
+        object(),
+        {"id": "profile-actions", "name": "Development", "host": "localhost", "port": 3306, "username": "reader"},
+        {"host": "localhost", "port": 3306, "username": "reader", "default_schema": "app_db", "tls_mode": "Automatic TLS"},
+        {"database": "app_db", "server_version": "8.4.3"},
+    )
+    try:
+        window._navigate("Dashboard")
+        window.dashboard.action_buttons["new_query"].click()
+        assert window.workspace_stack.currentWidget() is window.center
+        assert window.editors.count() == 2
+
+        window._navigate("Dashboard")
+        window.dashboard.action_buttons["format_current"].click()
+        assert window.workspace_stack.currentWidget() is window.center
+        assert window.workspace_nav_buttons["SQL Editor"].isChecked()
+
+        window._navigate("Dashboard")
+        window.dashboard.action_buttons["history"].click()
+        assert window.inspector_tabs.currentIndex() == 1
+        assert window.history_list.accessibleName() == "Local query history"
+    finally:
+        window.close()
+        repository.close()
+        _APP.processEvents()
