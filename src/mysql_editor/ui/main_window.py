@@ -4524,6 +4524,7 @@ class MainWindow(QMainWindow):
         results = list(result.get("results") or [])
         completed_results = sum(item.get("kind") != "error" for item in results)
         duration = int(result.get("duration_ms", 0) or 0)
+        self._last_duration = duration
 
         if outcome == "complete":
             if results:
