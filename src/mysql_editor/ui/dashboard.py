@@ -228,6 +228,7 @@ class DashboardWidget(QWidget):
             caption_label.setObjectName("dashboardMetricCaption")
             value = QLabel("—")
             value.setObjectName("dashboardMetricValue")
+            value.setTextFormat(Qt.TextFormat.PlainText)
             value.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
             self.metric_values[key] = value
             metric_layout.addWidget(caption_label)
@@ -282,6 +283,7 @@ class DashboardWidget(QWidget):
             label.setObjectName("dashboardDetailLabel")
             value = QLabel("—")
             value.setObjectName("dashboardDetailValue")
+            value.setTextFormat(Qt.TextFormat.PlainText)
             value.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
             value.setWordWrap(True)
             row.addWidget(label)
