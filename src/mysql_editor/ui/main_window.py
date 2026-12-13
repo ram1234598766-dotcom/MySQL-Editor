@@ -5899,6 +5899,8 @@ class MainWindow(QMainWindow):
         self.connection_details.setAccessibleDescription(details)
         self._transaction_open = False
         self._connection_available = False
+        self._dashboard_metrics.clear()
+        self.dashboard.update_server_metrics(connected=False)
         self.status.setText(hint)
         self._sync_connection_controls()
         self._refresh_dashboard()
