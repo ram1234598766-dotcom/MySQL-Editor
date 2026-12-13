@@ -835,6 +835,7 @@ class MainWindow(QMainWindow):
         self.dashboard.query_requested.connect(self._use_dashboard_template)
         self.dashboard.saved_query_requested.connect(self._open_sql_path)
         self.dashboard.refresh_metrics_requested.connect(self._request_dashboard_metrics)
+        self.dashboard.result_requested.connect(self._focus_dashboard_result)
         self.dashboard.customize_requested.connect(self.customize_dashboard)
         self.workspace_stack = QStackedWidget()
         self.workspace_stack.setObjectName("workspaceStack")
@@ -1595,6 +1596,18 @@ class MainWindow(QMainWindow):
             "editor_state": editor_state,
             "schema_objects": f"{len(self._schema_databases):,} schemas · {loaded_schema_objects:,} tables/views",
             "result_sets": len(self._query_results),
+            "results": [
+                {
+                    "label": self.result_picker.itemText(index),
+                    "row_count": max(
+                        0,
+                        int(item.get("row_count", len(item.get("rows", []))) or 0),
+                    ),
+                    "kind": str(item.get("kind", "rows")),
+                }
+                for index, item in enumerate(self._query_results)
+            ],
+            "transaction_open": self._transaction_open,
             "history_enabled": self.repository.history_enabled(),
             "history_count": len(history_entries),
             "recent_history": history_entries,
@@ -1624,6 +1637,18 @@ class MainWindow(QMainWindow):
         elif action == "format_current":
             self._navigate("SQL Editor")
             self.format_current_sql()
+        elif action == "commit":
+            self._dispatch("commit", {})
+        elif action == "rollback":
+            self._dispatch("rollback", {})
+
+    def _focus_dashboard_result(self, index: int) -> None:
+        """Switch to an existing result set without rerunning its SQL."""
+        if not 0 <= index < len(self._query_results):
+            return
+        self._navigate("SQL Editor")
+        self.result_picker.setCurrentIndex(index)
+        self.result_grid.setFocus()
 
     def _use_dashboard_template(self, sql: str) -> None:
         """Open a starter statement in a new tab; dashboard templates never auto-run."""
@@ -4548,6 +4573,7 @@ class MainWindow(QMainWindow):
                 )
                 self.status.setText(detail)
                 QMessageBox.warning(self, action.title(), detail)
+            self._refresh_dashboard()
             return
         if action in EXPORT_ACTIONS:
             export_result = dict(result or {})
