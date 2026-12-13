@@ -192,3 +192,34 @@ def test_dashboard_recent_history_and_saved_query_items_emit_open_requests():
 
     assert opened_sql == ["SELECT [REDACTED] FROM orders;"]
     assert opened_paths == ["C:/MySQL-Editor/saved_queries/daily-report.sql"]
+
+
+
+def test_dashboard_result_set_list_emits_selection_without_running_sql():
+    dashboard = DashboardWidget()
+    selected = []
+    dashboard.result_requested.connect(selected.append)
+    dashboard.update_snapshot({
+        "results": [
+            {"label": "SELECT orders", "row_count": 125, "kind": "rows"},
+            {"label": "UPDATE orders", "row_count": 3, "kind": "status"},
+        ],
+    })
+
+    assert dashboard.results_list.count() == 2
+    assert "125 row(s)" in dashboard.results_list.item(0).text()
+    dashboard.results_list.itemActivated.emit(dashboard.results_list.item(1))
+    assert selected == [1]
+
+
+def test_dashboard_transaction_shortcuts_follow_live_transaction_state():
+    dashboard = DashboardWidget()
+    dashboard.update_snapshot({"transaction_open": False})
+    assert not dashboard.action_buttons["commit"].isEnabled()
+    assert not dashboard.action_buttons["rollback"].isEnabled()
+    assert "No open transaction" in dashboard.workspace_values["transaction"].text()
+
+    dashboard.update_snapshot({"transaction_open": True})
+    assert dashboard.action_buttons["commit"].isEnabled()
+    assert dashboard.action_buttons["rollback"].isEnabled()
+    assert "Commit or Rollback" in dashboard.workspace_values["transaction"].text()
