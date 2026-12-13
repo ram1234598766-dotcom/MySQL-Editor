@@ -423,14 +423,14 @@ def _classify_statement_core_heuristic(sql: str) -> tuple[str, str]:
     }:
         return "high", f"{command} can change database, security, session, or server state."
     if command in {"ANALYZE", "OPTIMIZE", "REPAIR"} and re.match(
-        rf"{command}\\s+TABLE\\b", body
+        rf"{command}\s+TABLE\b", body
     ):
         return "high", (
             f"{command} TABLE can perform disruptive maintenance, update metadata, "
             "or hold significant table locks."
         )
     if command in {"START", "STOP"} and re.match(
-        rf"{command}\\s+(?:REPLICA|SLAVE)\\b", body
+        rf"{command}\s+(?:REPLICA|SLAVE)\b", body
     ):
         return "high", f"{command} REPLICA/SLAVE changes replication state."
     if command == "CREATE" and re.match(
@@ -438,7 +438,7 @@ def _classify_statement_core_heuristic(sql: str) -> tuple[str, str]:
     ):
         return "high", "CREATE USER or CREATE ROLE changes database access."
     if command == "SET" and re.match(
-        r"SET\\s+(?:GLOBAL\\b|PERSIST(?:_ONLY)?\\b|@@(?:GLOBAL)\\b)", body
+        r"SET\s+(?:GLOBAL\b|PERSIST(?:_ONLY)?\b|@@GLOBAL\b)", body
     ):
         return "high", "SET GLOBAL/PERSIST changes server-wide configuration."
     if command in {"UPDATE", "DELETE"} and not _has_top_level_keyword(
