@@ -508,3 +508,21 @@ def test_risk_advisory_fails_closed_on_unknown_sql_commands():
 def test_risk_advisory_keeps_common_read_only_commands_low_risk():
     for statement in ("SHOW GLOBAL STATUS", "DESCRIBE users", "USE app_db", "SELECT 1"):
         assert classify_statement(statement)[0] == "low"
+
+def test_risk_advisory_flags_select_file_exports_and_locking_reads():
+    for statement in (
+        "SELECT secret_value FROM credentials INTO OUTFILE '/tmp/export.csv'",
+        "SELECT secret_value FROM credentials INTO DUMPFILE '/tmp/export.bin'",
+    ):
+        risk, message = classify_statement(statement)
+        assert risk == "high"
+        assert "server filesystem" in message
+
+    for statement in (
+        "SELECT * FROM accounts FOR UPDATE",
+        "SELECT * FROM accounts FOR SHARE",
+        "SELECT * FROM accounts LOCK IN SHARE MODE",
+    ):
+        risk, message = classify_statement(statement)
+        assert risk == "medium"
+        assert "locks" in message
