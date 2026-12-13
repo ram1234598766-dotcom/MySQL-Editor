@@ -7,7 +7,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QMessageBox
 
 from mysql_editor.storage import LocalRepository
 from mysql_editor.ui.main_window import MainWindow
@@ -1180,6 +1180,110 @@ def test_dashboard_explain_query_updates_live_query_duration(tmp_path, monkeypat
         assert window._last_duration == 57
         assert window.dashboard.connection_values["last_query"].text() == "57 ms"
         assert not window._query_running
+    finally:
+        window.close()
+        repository.close()
+        _APP.processEvents()
+
+
+
+def _production_window(tmp_path, monkeypatch):
+    settings = SettingsStub()
+    monkeypatch.setattr("mysql_editor.ui.main_window.QSettings", lambda: settings)
+    repository = LocalRepository(tmp_path / "production-guard.sqlite3")
+    worker = StubWorker()
+    profile = {
+        "id": "profile-production",
+        "name": "Primary production",
+        "environment": "Production",
+        "host": "mysql.prod.example",
+        "port": 3307,
+        "username": "operator",
+    }
+    config = {
+        "host": "mysql.prod.example",
+        "port": 3307,
+        "username": "operator",
+        "default_schema": "billing",
+        "tls_mode": "Verify server identity",
+        "environment": "Production",
+    }
+    window = MainWindow(
+        worker, repository, object(), profile, config,
+        {"database": "billing", "server_version": "8.4.3"},
+    )
+    return window, worker, repository
+
+
+def test_production_profile_requires_confirmation_for_bounded_writes(tmp_path, monkeypatch):
+    window, worker, repository = _production_window(tmp_path, monkeypatch)
+    warnings = []
+
+    def confirm(_parent, title, message, *_args, **_kwargs):
+        warnings.append((title, message))
+        return QMessageBox.StandardButton.Yes
+
+    monkeypatch.setattr("mysql_editor.ui.main_window.QMessageBox.warning", confirm)
+    try:
+        sql = "UPDATE invoices SET status = 'reviewed' WHERE id = 42;"
+        window._current_editor().setPlainText(sql)
+
+        window._execute_sql(sql)
+
+        assert len(warnings) == 1
+        title, message = warnings[0]
+        assert "Production" in title
+        assert "Primary production" in message
+        assert "PRODUCTION" in message
+        assert "mysql.prod.example:3307" in message
+        assert "billing" in message
+        assert "Statement 1 · MEDIUM" in message
+        assert len(worker.submissions) == 1
+        assert worker.submissions[0][0] == "query"
+        assert worker.submissions[0][1]["sql"] == sql
+    finally:
+        window.close()
+        repository.close()
+        _APP.processEvents()
+
+
+def test_production_profile_cancellation_prevents_mutating_sql_submission(tmp_path, monkeypatch):
+    window, worker, repository = _production_window(tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        "mysql_editor.ui.main_window.QMessageBox.warning",
+        lambda *_args, **_kwargs: QMessageBox.StandardButton.Cancel,
+    )
+    try:
+        sql = "DELETE FROM sessions WHERE expires_at < NOW();"
+        window._current_editor().setPlainText(sql)
+
+        window._execute_sql(sql)
+
+        assert worker.submissions == []
+        assert "not submitted" in window.status.text().casefold()
+    finally:
+        window.close()
+        repository.close()
+        _APP.processEvents()
+
+
+def test_production_profile_read_only_sql_does_not_trigger_write_confirmation(tmp_path, monkeypatch):
+    window, worker, repository = _production_window(tmp_path, monkeypatch)
+    warnings = []
+    monkeypatch.setattr(
+        "mysql_editor.ui.main_window.QMessageBox.warning",
+        lambda *args, **kwargs: warnings.append(args) or QMessageBox.StandardButton.Yes,
+    )
+    try:
+        sql = "SELECT invoice_id, total FROM invoices ORDER BY invoice_id DESC;"
+        window._current_editor().setPlainText(sql)
+
+        window._execute_sql(sql)
+
+        assert warnings == []
+        assert len(worker.submissions) == 1
+        assert worker.submissions[0][0] == "query"
+        assert worker.submissions[0][1]["sql"] == sql
     finally:
         window.close()
         repository.close()
