@@ -939,6 +939,7 @@ class MainWindow(QMainWindow):
         self._action(edit_menu, "Find…", "Ctrl+F", self.find_text)
         self._action(edit_menu, "Replace…", "Ctrl+H", self.replace_text)
         self._action(edit_menu, "Go to Line / Column…", "Ctrl+G", self.go_to_line_column)
+        self._action(edit_menu, "Select Current SQL Statement", "Ctrl+Shift+E", self.select_current_sql_statement)
         self._action(edit_menu, "Toggle Bookmark", "", self.toggle_editor_bookmark)
         self._action(edit_menu, "Previous Bookmark", "", lambda: self.navigate_editor_bookmark(-1))
         self._action(edit_menu, "Next Bookmark", "", lambda: self.navigate_editor_bookmark(1))
@@ -1494,6 +1495,29 @@ class MainWindow(QMainWindow):
     def _current_editor(self) -> SqlEditor | None:
         editor = self.editors.currentWidget()
         return editor if isinstance(editor, SqlEditor) else None
+
+    def select_current_sql_statement(self) -> bool:
+        """Select the current parser-defined statement without executing it."""
+        editor = self._current_editor()
+        if editor is None:
+            self.status.setText("No SQL editor is active.")
+            return False
+        try:
+            selected = editor.select_current_statement()
+        except ScriptParseError as exc:
+            detail = sanitize_error_message(str(exc), fallback="The script has an invalid DELIMITER directive.")
+            self.status.setText(f"Cannot select SQL statement. {detail}")
+            return False
+        if not selected:
+            self.status.setText("No SQL statement is available at the current editor position.")
+            return False
+
+        editor.setFocus(Qt.FocusReason.ShortcutFocusReason)
+        self._update_editor_position(editor)
+        self.status.setText(
+            "Current SQL statement selected. Use Ctrl+Shift+Enter to execute the selection."
+        )
+        return True
 
     def toggle_editor_bookmark(self) -> bool:
         """Toggle a bookmark on the active SQL editor's current line."""
