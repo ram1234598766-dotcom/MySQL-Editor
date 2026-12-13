@@ -1538,7 +1538,7 @@ def test_editor_keyboard_help_documents_line_and_statement_navigation():
 
 def test_bookmarks_toggle_per_line_and_do_not_modify_sql_text():
     editor = SqlEditor()
-    source = "SELECT 1\\nFROM orders\\nWHERE id = 1"
+    source = "SELECT 1\nFROM orders\nWHERE id = 1"
     try:
         editor.setPlainText(source)
         editor.document().setModified(False)
@@ -1559,7 +1559,7 @@ def test_bookmarks_toggle_per_line_and_do_not_modify_sql_text():
 
 def test_bookmark_navigation_moves_in_order_and_does_not_wrap():
     editor = SqlEditor()
-    editor.setPlainText("A\\nB\\nC\\nD\\nE")
+    editor.setPlainText("A\nB\nC\nD\nE")
     try:
         assert editor.toggle_bookmark(1)
         assert editor.toggle_bookmark(3)
@@ -1585,12 +1585,12 @@ def test_bookmark_navigation_moves_in_order_and_does_not_wrap():
 
 def test_bookmarks_follow_qtextcursor_positions_when_lines_are_inserted_before_them():
     editor = SqlEditor()
-    editor.setPlainText("SELECT 1\\nFROM orders\\nWHERE id = 1")
+    editor.setPlainText("SELECT 1\nFROM orders\nWHERE id = 1")
     try:
         assert editor.toggle_bookmark(1)
         block = editor.document().findBlockByNumber(1)
         insert = QTextCursor(block)
-        insert.insertText("/* context */\\n")
+        insert.insertText("/* context */\n")
         assert editor.bookmarked_line_numbers() == (3,)
         assert editor.document().isModified()
     finally:
@@ -1602,8 +1602,8 @@ def test_bookmarks_are_independent_between_sql_editor_tabs():
     first = SqlEditor()
     second = SqlEditor()
     try:
-        first.setPlainText("SELECT 1\\nFROM t")
-        second.setPlainText("SELECT 2\\nFROM u")
+        first.setPlainText("SELECT 1\nFROM t")
+        second.setPlainText("SELECT 2\nFROM u")
 
         assert first.toggle_bookmark(1)
         assert first.bookmarked_line_numbers() == (2,)
@@ -1619,7 +1619,7 @@ def test_bookmarks_are_independent_between_sql_editor_tabs():
 
 def test_ctrl_f2_f2_and_shift_f2_manage_bookmarks():
     editor = SqlEditor()
-    editor.setPlainText("A\\nB\\nC")
+    editor.setPlainText("A\nB\nC")
     try:
         cursor = editor.textCursor()
         cursor.setPosition(0)
@@ -1649,7 +1649,7 @@ def test_ctrl_f2_f2_and_shift_f2_manage_bookmarks():
 
 def test_clicking_line_number_gutter_toggles_that_lines_bookmark():
     editor = SqlEditor()
-    editor.setPlainText("SELECT 1\\nFROM orders\\nWHERE id = 1")
+    editor.setPlainText("SELECT 1\nFROM orders\nWHERE id = 1")
     try:
         editor.resize(800, 420)
         editor.show()
