@@ -25,7 +25,7 @@ The selected environment appears in the connection selector, connection indicato
 
 ### What the production confirmation does—and does not do
 
-For Production and Unclassified profiles, the client evaluates every statement using its local SQL risk advisory. When it labels a statement medium or high risk, MySQL Editor shows the profile, server, schema, statement number, risk category, and explanation before submission. Cancelling prevents that submission. Read-only statements classified as low risk do not trigger this additional write confirmation.
+For Production and Unclassified profiles, the client evaluates every statement using its local SQL risk advisory. When it labels a statement medium or high risk, MySQL Editor shows the profile, server, schema, statement number, risk category, and explanation before submission. Cancelling prevents that submission. Statements classified as low risk by the heuristic do not trigger this additional confirmation. That label is not proof that a statement has no side effects; the advisory is intentionally described as a heuristic, not a complete MySQL semantic analysis.
 
 This is a **client-side interaction safeguard**, not an authorization system. SQL classification is heuristic and cannot prove that a statement is harmless. It may miss an operation or flag a statement that an organization considers safe. Users can alter or replace client software, and another SQL client can bypass the prompt. The database server's authentication, grants, roles, network policy, and audit configuration remain authoritative.
 
