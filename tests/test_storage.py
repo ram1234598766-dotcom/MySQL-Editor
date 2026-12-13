@@ -31,10 +31,14 @@ def test_master_password_validation_and_confirmation(tmp_path: Path):
 
 def test_profiles_never_have_password_column(tmp_path: Path):
     repo = LocalRepository(tmp_path / "settings.sqlite3")
-    profile = ConnectionProfile(id=new_profile_id(), name="Local", host="localhost")
+    profile = ConnectionProfile(
+        id=new_profile_id(), name="Local", host="localhost", environment="Production"
+    )
     repo.save_profile(profile)
     columns = [row[1] for row in repo._db.execute("PRAGMA table_info(profiles)")]
     assert "password" not in columns
+    assert "environment" in columns
+    assert repo.profiles()[0].environment == "Production"
     assert len(repo.profiles()) == 1
     repo.close()
 
@@ -190,3 +194,46 @@ def test_credential_store_ignores_only_missing_credential_on_delete(monkeypatch)
     monkeypatch.setattr(CredentialStore, "_backend", staticmethod(lambda: MissingKeyring))
     CredentialStore().delete("already-removed-profile")
 
+
+
+def test_legacy_profiles_migrate_to_unclassified_environment(tmp_path: Path):
+    import sqlite3
+
+    path = tmp_path / "legacy-settings.sqlite3"
+    connection = sqlite3.connect(path)
+    connection.execute("""
+        CREATE TABLE profiles (
+            id TEXT PRIMARY KEY, name TEXT NOT NULL, host TEXT NOT NULL,
+            port INTEGER NOT NULL, username TEXT NOT NULL,
+            default_schema TEXT NOT NULL DEFAULT '',
+            tls_mode TEXT NOT NULL DEFAULT 'Automatic TLS',
+            ca_file TEXT NOT NULL DEFAULT '', read_timeout INTEGER NOT NULL DEFAULT 60,
+            write_timeout INTEGER NOT NULL DEFAULT 30,
+            created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+        )
+    """)
+    connection.execute(
+        "INSERT INTO profiles VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+        ("legacy-prod", "Legacy database", "db.example", 3306, "operator", "app", 
+         "Automatic TLS", "", 60, 30, "2026-01-01T00:00:00+00:00", "2026-01-01T00:00:00+00:00"),
+    )
+    connection.execute("PRAGMA user_version=1")
+    connection.commit()
+    connection.close()
+
+    repo = LocalRepository(path)
+    try:
+        legacy = repo.profiles()[0]
+        assert legacy.id == "legacy-prod"
+        assert legacy.environment == "Unclassified"
+        assert repo._db.execute("PRAGMA user_version").fetchone()[0] == 2
+    finally:
+        repo.close()
+
+
+def test_profile_environment_normalization_fails_closed():
+    from mysql_editor.storage import normalize_profile_environment
+
+    assert normalize_profile_environment("PRODUCTION") == "Production"
+    assert normalize_profile_environment("staging") == "Staging"
+    assert normalize_profile_environment("unexpected") == "Unclassified"
