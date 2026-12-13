@@ -23,6 +23,9 @@ def build_connection_context(profile: dict[str, Any], config: dict[str, Any],
         "username": username,
         "schema": schema,
         "tls_mode": str(config.get("tls_mode") or "Automatic TLS").strip(),
+        "environment": str(
+            config.get("environment") or profile.get("environment") or "Unclassified"
+        ).strip() or "Unclassified",
     }
 
 
@@ -35,10 +38,10 @@ def connection_context_matches(left: dict[str, Any] | None,
     """
     if not left or not right:
         return False
-    keys = ("profile_id", "host", "port", "username", "tls_mode")
+    keys = ("profile_id", "host", "port", "username", "tls_mode", "environment")
     for key in keys:
         a, b = left.get(key), right.get(key)
-        if key in {"host", "username", "tls_mode"}:
+        if key in {"host", "username", "tls_mode", "environment"}:
             a, b = str(a or "").strip().casefold(), str(b or "").strip().casefold()
         elif key == "port":
             try:
@@ -69,4 +72,5 @@ def connection_context_label(context: dict[str, Any] | None) -> str:
         port = 3306
     schema = str(context.get("schema") or "(no default schema)")
     tls = str(context.get("tls_mode") or "Automatic TLS")
-    return f"{profile} · {username}@{host}:{port} · {schema} · {tls}"
+    environment = str(context.get("environment") or "Unclassified").strip() or "Unclassified"
+    return f"{profile} · {environment.upper()} · {username}@{host}:{port} · {schema} · {tls}"
