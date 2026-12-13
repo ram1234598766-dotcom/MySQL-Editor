@@ -1229,4 +1229,186 @@ def test_ctrl_slash_preserves_reverse_selection_direction():
     finally:
         editor.deleteLater()
         _APP.processEvents()
+def test_tab_and_shift_tab_indent_selected_sql_lines_as_single_undo_steps():
+    editor = SqlEditor()
+    source = "SELECT 1\\nFROM orders\\nWHERE id = 1"
+    boundary = source.index("WHERE")
+    expected_indented = "    SELECT 1\\n    FROM orders\\nWHERE id = 1"
+    try:
+        editor.set_tab_width(4)
+        editor.setPlainText(source)
+        cursor = editor.textCursor()
+        cursor.setPosition(0)
+        cursor.setPosition(len(source[:boundary].encode("utf-16-le")) // 2, QTextCursor.MoveMode.KeepAnchor)
+        editor.setTextCursor(cursor)
 
+        _send_key(editor, Qt.Key.Key_Tab)
+
+        assert editor.toPlainText() == expected_indented
+        assert editor.textCursor().hasSelection()
+        assert editor.textCursor().selectedText().replace("\\u2029", "\\n") == "    SELECT 1\\n    FROM orders\\n"
+
+        _send_key(editor, Qt.Key.Key_Backtab)
+
+        assert editor.toPlainText() == source
+        assert editor.textCursor().hasSelection()
+
+        editor.undo()
+        assert editor.toPlainText() == expected_indented
+        editor.undo()
+        assert editor.toPlainText() == source
+    finally:
+        editor.deleteLater()
+        _APP.processEvents()
+
+
+def test_duplicate_line_shortcut_preserves_unicode_cursor_and_is_one_undo_step():
+    editor = SqlEditor()
+    source = "SELECT '🧡';\\nFROM orders;\\nWHERE id = 1"
+    try:
+        editor.setPlainText(source)
+        cursor = editor.textCursor()
+        target = source.index("orders") + len("orders")
+        cursor.setPosition(len(source[:target].encode("utf-16-le")) // 2)
+        editor.setTextCursor(cursor)
+
+        _send_key(
+            editor,
+            Qt.Key.Key_D,
+            Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier,
+        )
+
+        assert editor.toPlainText() == "SELECT '🧡';\\nFROM orders;\\nFROM orders;\\nWHERE id = 1"
+        assert editor.textCursor().blockNumber() == 2
+        assert editor.textCursor().positionInBlock() == len("FROM orders")
+
+        editor.undo()
+        assert editor.toPlainText() == source
+    finally:
+        editor.deleteLater()
+        _APP.processEvents()
+
+
+def test_duplicate_selected_block_keeps_selection_on_the_duplicate():
+    editor = SqlEditor()
+    source = "SELECT 1\\nFROM orders\\nWHERE id = 1"
+    boundary = source.index("WHERE")
+    try:
+        editor.setPlainText(source)
+        cursor = editor.textCursor()
+        cursor.setPosition(0)
+        cursor.setPosition(boundary, QTextCursor.MoveMode.KeepAnchor)
+        editor.setTextCursor(cursor)
+
+        assert editor.duplicate_lines()
+        assert editor.toPlainText() == (
+            "SELECT 1\\nFROM orders\\nSELECT 1\\nFROM orders\\nWHERE id = 1"
+        )
+        assert editor.textCursor().hasSelection()
+        assert editor.textCursor().selectedText().replace("\\u2029", "\\n") == "SELECT 1\\nFROM orders\\n"
+        editor.undo()
+        assert editor.toPlainText() == source
+    finally:
+        editor.deleteLater()
+        _APP.processEvents()
+
+
+def test_alt_up_and_down_move_current_line_and_keep_the_caret_with_it():
+    editor = SqlEditor()
+    source = "SELECT 1\\nFROM orders\\nWHERE id = 1"
+    try:
+        editor.setPlainText(source)
+        cursor = editor.textCursor()
+        cursor.setPosition(source.index("orders") + len("orders"))
+        editor.setTextCursor(cursor)
+
+        _send_key(editor, Qt.Key.Key_Up, Qt.KeyboardModifier.AltModifier)
+        assert editor.toPlainText() == "FROM orders\\nSELECT 1\\nWHERE id = 1"
+        assert editor.textCursor().blockNumber() == 0
+        assert editor.textCursor().positionInBlock() == len("FROM orders")
+
+        _send_key(editor, Qt.Key.Key_Down, Qt.KeyboardModifier.AltModifier)
+        assert editor.toPlainText() == source
+        assert editor.textCursor().blockNumber() == 1
+        editor.undo()
+        assert editor.toPlainText() == "FROM orders\\nSELECT 1\\nWHERE id = 1"
+    finally:
+        editor.deleteLater()
+        _APP.processEvents()
+
+
+def test_moving_selected_block_keeps_the_selection_on_the_moved_lines():
+    editor = SqlEditor()
+    source = "A\\nB\\nC\\nD"
+    try:
+        editor.setPlainText(source)
+        cursor = editor.textCursor()
+        cursor.setPosition(2)
+        cursor.setPosition(6, QTextCursor.MoveMode.KeepAnchor)
+        editor.setTextCursor(cursor)
+
+        assert editor.move_lines(1)
+        assert editor.toPlainText() == "A\\nD\\nB\\nC"
+        assert editor.textCursor().hasSelection()
+        assert editor.textCursor().selectedText().replace("\\u2029", "\\n") == "B\\nC"
+        assert editor.textCursor().anchor() == 4
+        assert editor.textCursor().position() == 7
+
+        editor.undo()
+        assert editor.toPlainText() == source
+    finally:
+        editor.deleteLater()
+        _APP.processEvents()
+
+
+def test_line_movement_is_a_safe_noop_at_document_boundaries():
+    editor = SqlEditor()
+    source = "A\\nB"
+    try:
+        editor.setPlainText(source)
+        cursor = editor.textCursor()
+        cursor.setPosition(0)
+        editor.setTextCursor(cursor)
+        assert not editor.move_lines(-1)
+        assert editor.toPlainText() == source
+
+        cursor.movePosition(cursor.MoveOperation.End)
+        editor.setTextCursor(cursor)
+        assert not editor.move_lines(1)
+        assert editor.toPlainText() == source
+    finally:
+        editor.deleteLater()
+        _APP.processEvents()
+
+
+def test_outdent_removes_one_tab_or_at_most_one_configured_indent_level():
+    editor = SqlEditor()
+    source = "\\tSELECT 1\\n  FROM orders\\nWHERE id = 1"
+    try:
+        editor.set_tab_width(4)
+        editor.setPlainText(source)
+        cursor = editor.textCursor()
+        cursor.setPosition(0)
+        cursor.setPosition(len(source), QTextCursor.MoveMode.KeepAnchor)
+        editor.setTextCursor(cursor)
+
+        assert editor.outdent_selected_lines()
+        assert editor.toPlainText() == "SELECT 1\\nFROM orders\\nWHERE id = 1"
+        assert editor.textCursor().hasSelection()
+        editor.undo()
+        assert editor.toPlainText() == source
+    finally:
+        editor.deleteLater()
+        _APP.processEvents()
+
+
+def test_editor_keyboard_help_documents_line_editing_shortcuts():
+    editor = SqlEditor()
+    try:
+        description = editor.accessibleDescription()
+        assert "Alt+Up/Down" in description
+        assert "Ctrl+Shift+D" in description
+        assert "Tab/Shift+Tab" in description
+    finally:
+        editor.deleteLater()
+        _APP.processEvents()
